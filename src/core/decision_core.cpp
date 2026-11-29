@@ -217,9 +217,10 @@ DecisionCore::DecisionCore(const Config& config) : config_(config) {
 
 Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
     const Results expired{{}, expire(now), {}};
-    // roll 或 pitch 超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
-    // 很大的有限值內插時也會溢位。yaw 在第一個用到的 ticket（06）一起檢查
-    if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle)) {
+    // 任一個角度超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
+    // 很大的有限值內插時也會溢位
+    if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle) ||
+        !(std::abs(attitude.yaw) <= kMaxAngle)) {
         return expired;
     }
     remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
@@ -228,9 +229,10 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
 
 Results DecisionCore::on_position(const Position& position, Now now) {
     const Results expired{{}, expire(now), {}};
-    // vx、vy 不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格。
-    // north、east、down 在第一個用到的 ticket（06）一起檢查
-    if (!std::isfinite(position.vx_mps) || !std::isfinite(position.vy_mps)) {
+    // 任一個值不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格；
+    // 推薦點的世界座標也會是 NaN
+    if (!std::isfinite(position.north_m) || !std::isfinite(position.east_m) || !std::isfinite(position.down_m) ||
+        !std::isfinite(position.vx_mps) || !std::isfinite(position.vy_mps)) {
         return expired;
     }
     remember(positions_, position, config_.timing.px4_buffer_ms);

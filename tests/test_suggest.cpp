@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -733,6 +734,53 @@ TEST_CASE("suggest: the same data gives the same result twice") {
     for (std::size_t i = 0; i < first.places.size(); ++i) {
         CHECK(name(first.places[i].reason) == name(second.places[i].reason));
     }
+}
+
+// yaw 超過 ±(π + 1e-6)（含 NaN、inf）的姿態整筆不收，float 的 ±π 要收（03 的 Comments）
+TEST_CASE("suggest: an attitude with yaw outside +-pi or not finite is ignored") {
+    const Config config = load_config(kConfigPath);
+    const Pose pose = hover(7.5);
+    const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, pose);
+    DecisionCore core(config);
+    core.on_position({0, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
+    core.on_position({1000, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
+    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
+    Attitude bad{1000, 0.0, 0.0, 0.0};
+    SUBCASE("NaN") { bad.yaw = std::numeric_limits<double>::quiet_NaN(); }
+    SUBCASE("inf") { bad.yaw = std::numeric_limits<double>::infinity(); }
+    SUBCASE("-4") { bad.yaw = -4.0; }
+    SUBCASE("just past float pi") { bad.yaw = 3.1416; }
+    core.on_attitude(bad, at(0));
+    // 沒收到 1000 ms 那一筆時，500 ms 的幀內插不到
+    core.on_depth({1, 500, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
+    CHECK(name(core.on_suggest_request({1}, at(0)).drop_suggestion->reason) == "no_px4");
+}
+
+TEST_CASE("suggest: an attitude with yaw at +-pi in float is kept") {
+    const Config config = load_config(kConfigPath);
+    const auto float_pi = static_cast<double>(static_cast<float>(3.14159265358979323846));
+    const double yaw = GENERATE(float_pi, -float_pi);
+    Pose pose = hover(7.5);
+    pose.yaw = yaw;
+    const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, pose);
+    CHECK(suggest(config, pose, flat).suggestion.ok);
+}
+
+// north、east、down 不是有限值的位置整筆不收（05 已經檢查 vx、vy）
+TEST_CASE("suggest: a position whose north, east or down is not finite is ignored") {
+    const Config config = load_config(kConfigPath);
+    const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, hover(7.5));
+    DecisionCore core(config);
+    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
+    core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
+    core.on_position({0, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
+    Position bad{1000, 0.0, 0.0, -7.5, 0.0, 0.0};
+    SUBCASE("north NaN") { bad.north_m = std::numeric_limits<double>::quiet_NaN(); }
+    SUBCASE("east inf") { bad.east_m = std::numeric_limits<double>::infinity(); }
+    SUBCASE("down -inf") { bad.down_m = -std::numeric_limits<double>::infinity(); }
+    core.on_position(bad, at(0));
+    core.on_depth({1, 500, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
+    CHECK(name(core.on_suggest_request({1}, at(0)).drop_suggestion->reason) == "no_px4");
 }
 
 // 斜面上基準面是斜的，每個位置的 LOW、HIGH 要用那個位置的細格中心算。

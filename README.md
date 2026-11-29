@@ -1,6 +1,6 @@
 # XR 救災無人機：開發板
 
-規格 [dev_board_spec.md](dev_board_spec.md)、進度 [roadmap.md](roadmap.md)、跨組問題 [discussion.md](discussion.md)。
+規格 [dev_board_spec.md](dev_board_spec.md)、進度 [roadmap.md](roadmap.md)、跨組問題 [discussion.md](discussion.md)、手動測試 [docs/manual-tests.md](docs/manual-tests.md)。
 
 ## 編譯與測試（PC）
 

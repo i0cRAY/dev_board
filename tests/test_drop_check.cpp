@@ -749,6 +749,10 @@ TEST_CASE("drop check: every event answers no_depth once 1.5 s have passed") {
         results = core.on_depth(frame_of(config, 10, flat, 5000), at(1500));
     }
     SUBCASE("position") { results = core.on_position({1000, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1500)); }
+    SUBCASE("a suggest request") {
+        results = core.on_suggest_request({1}, at(1500));
+        CHECK(results.drop_suggestion.has_value());
+    }
     SUBCASE("a check request with a smaller request_id") {
         results = core.on_check_request({2}, at(1500));
         // 舊的已經到期，新的照常開始收幀

@@ -78,10 +78,51 @@ struct DropCheck {
     std::vector<FrameCheck> frames;
 };
 
+// §9.2 `suggest_request` 的 payload。`exclude_last` 在 07 加
+struct SuggestRequest {
+    std::uint32_t request_id;
+};
+
+// §8.6 推薦找不到的原因，依 §9.2 的順序
+enum class SuggestReason { no_depth, no_px4, tilted, too_low, too_high, invalid_depth, terrain, excluded };
+
+// 推薦點（§8.5）。forward、right 是 Z 中心相對正下方的水平位移
+struct DropPoint {
+    int pixel_u;  // RGB 畫面，無條件捨去
+    int pixel_v;
+    double forward_m;
+    double right_m;
+    double north_m;  // 機身中心要飛到的世界座標
+    double east_m;
+    double down_m;  // 該點地面的 NED 高度
+    double depth_m;  // 相機到該點地面的垂直距離
+    std::optional<double> height_diff_m;  // agl − depth_m；正下方量不到時是空的
+};
+
+// 一個搜尋位置的判斷（診斷資料，不進 JSON）。Z＋外圈有 0 個點的格子的位置不列
+struct PlaceCheck {
+    int forward_cells;  // Z 中心在 (forward_cells·s, right_cells·s)
+    int right_cells;
+    std::optional<SuggestReason> reason;  // 空的 = 合格；否則是 too_high、invalid_depth、terrain 或 excluded
+    bool outer_seen;  // 外圈外面一格也都有點（誤擋只算這種位置）
+};
+
+// §9.2 `drop_suggestion` 的 payload，另外附每個搜尋位置的判斷
+struct DropSuggestion {
+    std::uint32_t request_id;
+    std::optional<std::uint64_t> frame_timestamp;  // 判斷所用那一幀；從沒收過深度幀是空的
+    bool ok;
+    std::optional<DropPoint> point;          // 找到時才有
+    std::optional<SuggestReason> reason;     // 找到時是空的
+    std::map<SuggestReason, int> counts;     // 找不到時固定列 too_high、invalid_depth、terrain、excluded
+    std::vector<PlaceCheck> places;
+};
+
 // 一個事件這次產生的結果，可能都是空的
 struct Results {
     std::optional<Height> height;
     std::optional<DropCheck> drop_check;
+    std::optional<DropSuggestion> drop_suggestion;
 };
 
 // 判斷核心：餵事件，拿結果。不開執行緒、不讀時鐘、不碰網路，也不保證可以多執行緒同時呼叫。
@@ -98,12 +139,15 @@ public:
     // 收幀途中只有更大的 request_id 會取代等待中的確認；比它小或相同（重送）的不理。
     // 已算完的請求重送會重新確認：去重和結果快取由呼叫端（M2）負責
     Results on_check_request(const CheckRequest& request, Now now);
+    // 推薦投放點：用最新一幀找最近、而且周圍也合格的位置（§8）
+    Results on_suggest_request(const SuggestRequest& request, Now now);
     // 時間前進。資料狀態不是 ok 時回傳空的高度
     Results on_tick(Now now);
 
 private:
-    // §5 第 3～7 步：把一幀放進正下方的細格
-    terrain::Grid project(const DepthFrame& frame, const Attitude& attitude) const;
+    // §5 第 3～7 步：把一幀放進細格。half 有值時只建正下方每邊 2·half 格，沒有值時涵蓋整幀
+    terrain::Grid project(const DepthFrame& frame, const Attitude& attitude, std::optional<int> half) const;
+    DropSuggestion suggest(const SuggestRequest& request) const;
     DataState state() const;
     // 一幀的 agl（量不到是空的），姿態、速度都是內插到幀時間的值
     std::optional<CheckReason> check_frame(const terrain::Grid& grid, std::optional<double> agl,
@@ -120,6 +164,13 @@ private:
         std::vector<FrameCheck> frames;
     };
 
+    // 最新一幀，連同內插到幀時間的姿態和位置。最新一幀不能用時是空的
+    struct UsableFrame {
+        DepthFrame frame;
+        Attitude attitude;
+        Position position;
+    };
+
     Config config_;
     std::vector<double> ray_x_;  // 反投影查表 (u + 0.5 − cx) / fx
     std::vector<double> ray_y_;  // (v + 0.5 − cy) / fy
@@ -128,6 +179,7 @@ private:
     std::vector<Attitude> attitudes_;  // 依 time_boot_ms 排好，留最近 px4_buffer_ms
     std::vector<Position> positions_;
     std::optional<PendingCheck> check_;
+    std::optional<UsableFrame> latest_;
 };
 
 }  // namespace dev_board

@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "core/angle.h"
+#include "core/search.h"
 #include "core/terrain.h"
 
 namespace dev_board {
@@ -59,6 +60,9 @@ std::optional<Bracket<Sample>> bracket(const std::vector<Sample>& buffer, std::i
 
 double lerp(double from, double to, double a) { return from + a * (to - from); }
 
+// 調整到 −π～π
+double wrap_angle(double angle) { return std::remainder(angle, 2.0 * kPi); }
+
 // 每個原因的幀數，只列出現過的
 std::map<CheckReason, int> count_reasons(const std::vector<FrameCheck>& frames) {
     std::map<CheckReason, int> counts;
@@ -99,17 +103,39 @@ private:
     double sp_;
 };
 
+// 傾角：機身 z 軸跟鉛直的夾角
+double tilt_of(const Attitude& attitude) { return std::acos(std::cos(attitude.roll) * std::cos(attitude.pitch)); }
+
+// 水平座標系的點投影到影像的連續座標（§8.5）：先減掉 o.x、o.y 回到相機原點，再轉回相機座標
+struct ImagePoint {
+    double u;
+    double v;
+    double z;  // 相機座標的深度，≤ 0 時在相機後面
+};
+
+ImagePoint to_image(const Tilt& tilt, const Vec3& o, double x, double y, double depth, const Intrinsics& k) {
+    const Vec3 b = tilt.to_body({x - o[0], y - o[1], depth});
+    // 機身 FRD → 相機光學座標：(x_c, y_c, z_c) = (y_b, −x_b, z_b)
+    return {k.fx * b[1] / b[2] + k.cx, k.fy * -b[0] / b[2] + k.cy, b[2]};
+}
+
 }  // namespace
 
 // §5 第 3～7 步：把每個有效點放進細格，無效像素沿射線打到中位數高度的水平面，算進落點那格的無效數。
-// 細格涵蓋 Z、外圈和外圈外面一格
-terrain::Grid DecisionCore::project(const DepthFrame& frame, const Attitude& attitude) const {
+// half 有值時細格以原點為中心、每邊 2·half 格（drop_check 和 agl 用的 Z、外圈和外圈外面一格）；
+// 沒有值時涵蓋所有落點（推薦），但不超過水平 2·far_m：傾斜很大時無效像素的射線幾乎水平，落點會非常遠
+terrain::Grid DecisionCore::project(const DepthFrame& frame, const Attitude& attitude, std::optional<int> half) const {
     const Tilt tilt(attitude);
     const Vec3 o = tilt.to_horizontal(config_.camera.t_cam);
-
-    terrain::Grid grid(config_.zone.width_cells / 2 + config_.zone.ring_cells + 1, config_.grid.cell_size_m);
     const Intrinsics& k = config_.camera.depth;
-    std::vector<double> heights;
+    const double s = config_.grid.cell_size_m;
+
+    struct Point {
+        double x;
+        double y;
+    };
+    std::vector<Point> valid;
+    std::vector<double> heights;  // valid 的 h
     for (int v = 0; v < k.height; ++v) {
         for (int u = 0; u < k.width; ++u) {
             const std::uint16_t mm = frame.depth_mm[static_cast<std::size_t>(v) * k.width + u];
@@ -119,28 +145,61 @@ terrain::Grid DecisionCore::project(const DepthFrame& frame, const Attitude& att
             const double z = mm / 1000.0;
             // 相機光學座標 → 機身 FRD：(x_b, y_b, z_b) = (−y_c, x_c, z_c)
             const Vec3 q = tilt.to_horizontal({-z * ray_y_[v], z * ray_x_[u], z});
-            grid.add_valid(q[0] + o[0], q[1] + o[1], -q[2]);  // h 不加 o.z，從相機量起
-            heights.push_back(-q[2]);
+            valid.push_back({q[0] + o[0], q[1] + o[1]});
+            heights.push_back(-q[2]);  // h 不加 o.z，從相機量起
         }
-    }
-    if (heights.empty()) {
-        return grid;  // 沒有中位數：所有細格都是 0 個點，沒有 h20 要算
     }
 
-    // 第 7 步：深度 1 的射線方向打到 h = h_med，要往下（d.z > 0）而且 h_med 在相機下面才打得到
-    const double h_med = terrain::median(heights);
-    for (int v = 0; v < k.height; ++v) {
-        for (int u = 0; u < k.width; ++u) {
-            if (frame.depth_mm[static_cast<std::size_t>(v) * k.width + u] != 0) {
-                continue;
+    // 第 7 步：深度 1 的射線方向打到 h = h_med，要往下（d.z > 0）而且 h_med 在相機下面才打得到。
+    // 沒有有效點時沒有中位數：所有細格都是 0 個點，沒有 h20 要算
+    std::vector<Point> invalid;
+    if (!heights.empty()) {
+        const double h_med = terrain::median(heights);
+        for (int v = 0; v < k.height; ++v) {
+            for (int u = 0; u < k.width; ++u) {
+                if (frame.depth_mm[static_cast<std::size_t>(v) * k.width + u] != 0) {
+                    continue;
+                }
+                const Vec3 d = tilt.to_horizontal({-ray_y_[v], ray_x_[u], 1.0});
+                const double z = -h_med / d[2];
+                if (d[2] > 0.0 && z > 0.0) {
+                    invalid.push_back({z * d[0] + o[0], z * d[1] + o[1]});
+                }
             }
-            const Vec3 d = tilt.to_horizontal({-ray_y_[v], ray_x_[u], 1.0});
-            const double z = -h_med / d[2];
-            if (!(d[2] > 0.0 && z > 0.0)) {
-                continue;
-            }
-            grid.add_invalid(z * d[0] + o[0], z * d[1] + o[1]);
         }
+    }
+
+    int x_begin = 0;
+    int x_end = 0;
+    int y_begin = 0;
+    int y_end = 0;
+    if (half) {
+        x_begin = y_begin = -*half;
+        x_end = y_end = *half;
+    } else {
+        const double limit = std::ceil(2.0 * config_.camera.far_m / s);
+        double x_min = limit, x_max = -limit, y_min = limit, y_max = -limit;
+        for (const std::vector<Point>* points : {&valid, &invalid}) {
+            for (const Point& p : *points) {
+                x_min = std::min(x_min, std::floor(p.x / s));
+                x_max = std::max(x_max, std::floor(p.x / s));
+                y_min = std::min(y_min, std::floor(p.y / s));
+                y_max = std::max(y_max, std::floor(p.y / s));
+            }
+        }
+        if (x_min <= x_max) {
+            x_begin = static_cast<int>(std::max(x_min, -limit));
+            x_end = static_cast<int>(std::min(x_max, limit - 1.0)) + 1;
+            y_begin = static_cast<int>(std::max(y_min, -limit));
+            y_end = static_cast<int>(std::min(y_max, limit - 1.0)) + 1;
+        }
+    }
+    terrain::Grid grid(x_begin, x_end, y_begin, y_end, s);
+    for (std::size_t i = 0; i < valid.size(); ++i) {
+        grid.add_valid(valid[i].x, valid[i].y, heights[i]);
+    }
+    for (const Point& p : invalid) {
+        grid.add_invalid(p.x, p.y);
     }
     grid.finish(config_.evaluate.low_percentile);
     return grid;
@@ -157,7 +216,7 @@ DecisionCore::DecisionCore(const Config& config) : config_(config) {
 }
 
 Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
-    const Results expired{{}, expire(now)};
+    const Results expired{{}, expire(now), {}};
     // roll 或 pitch 超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
     // 很大的有限值內插時也會溢位。yaw 在第一個用到的 ticket（06）一起檢查
     if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle)) {
@@ -168,7 +227,7 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
 }
 
 Results DecisionCore::on_position(const Position& position, Now now) {
-    const Results expired{{}, expire(now)};
+    const Results expired{{}, expire(now), {}};
     // vx、vy 不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格。
     // north、east、down 在第一個用到的 ticket（06）一起檢查
     if (!std::isfinite(position.vx_mps) || !std::isfinite(position.vy_mps)) {
@@ -191,32 +250,41 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     depth_seen_ = true;
     last_frame_timestamp_ = frame.timestamp_ms;
     const DataState now_state = state();
+    latest_.reset();
     if (now_state != DataState::ok) {
-        return {Height{std::nullopt, now_state}, check};
+        return {Height{std::nullopt, now_state}, check, {}};
     }
-    // 用到 roll、pitch、vx、vy；位置要夾得住才算能用。yaw 和 north、east、down 的內插在 06 做
+    // §5 第 2 步：姿態和位置都要夾得住才算能用
     const std::int64_t t = static_cast<std::int64_t>(frame.timestamp_ms);
     const auto attitude = bracket(attitudes_, t);
     const auto position = bracket(positions_, t);
     if (!attitude || !position) {
-        return {{}, check};
+        return {{}, check, {}};
     }
-    Attitude at_frame = *attitude->before;
-    at_frame.roll = lerp(attitude->before->roll, attitude->after->roll, attitude->a);
-    at_frame.pitch = lerp(attitude->before->pitch, attitude->after->pitch, attitude->a);
-    Position position_at_frame = *position->before;
-    position_at_frame.vx_mps = lerp(position->before->vx_mps, position->after->vx_mps, position->a);
-    position_at_frame.vy_mps = lerp(position->before->vy_mps, position->after->vy_mps, position->a);
-    const terrain::Grid grid = project(frame, at_frame);
-    const std::optional<double> height = terrain::agl(grid, config_.zone.width_cells);
+    const Attitude& a1 = *attitude->before;
+    const Attitude& a2 = *attitude->after;
+    const Position& p1 = *position->before;
+    const Position& p2 = *position->after;
+    const double a = attitude->a;
+    const double b = position->a;
+    // yaw 走最短角度：機頭朝南時 yaw 在 ±π 跳，直接內插會算成朝北。
+    // 結果可能稍微超出 ±π，只拿來算 cos、sin，不用再調整
+    const double yaw = a1.yaw + a * wrap_angle(a2.yaw - a1.yaw);
+    const Attitude at_frame{a1.time_boot_ms, lerp(a1.roll, a2.roll, a), lerp(a1.pitch, a2.pitch, a), yaw};
+    const Position position_at_frame{p1.time_boot_ms,       lerp(p1.north_m, p2.north_m, b),
+                                     lerp(p1.east_m, p2.east_m, b), lerp(p1.down_m, p2.down_m, b),
+                                     lerp(p1.vx_mps, p2.vx_mps, b), lerp(p1.vy_mps, p2.vy_mps, b)};
+    latest_ = UsableFrame{frame, at_frame, position_at_frame};
+    const terrain::Grid grid = project(frame, at_frame, config_.zone.width_cells / 2 + config_.zone.ring_cells + 1);
+    const std::optional<double> height = terrain::zone_depth(grid, config_.zone.width_cells);
     if (check_) {
         check = collect(frame, check_frame(grid, height, at_frame, position_at_frame));
     }
-    return {Height{height, DataState::ok}, check};
+    return {Height{height, DataState::ok}, check, {}};
 }
 
 Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
-    const Results expired{{}, expire(now)};
+    const Results expired{{}, expire(now), {}};
     // 只跟等待中的確認比：比它小或相同（重送）的不取代它（05 的決定 O1）
     if (check_ && request.request_id <= check_->request_id) {
         return expired;
@@ -225,11 +293,80 @@ Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
     return expired;
 }
 
+Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now) {
+    Results results{{}, expire(now), {}};
+    results.drop_suggestion = suggest(request);
+    return results;
+}
+
+// §8.2～8.6
+DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
+    DropSuggestion result{request.request_id, last_frame_timestamp_, false, std::nullopt, std::nullopt, {}, {}};
+    const auto fail = [&](SuggestReason reason) {
+        result.reason = reason;
+        result.counts = search::count_reasons({});
+        return result;
+    };
+    // §8.2 第 1 步。最新一幀內插不到時 §5 是先等它或下一個能用的幀，最多 500 ms（08），現在直接回 no_px4
+    const DataState now_state = state();
+    if (now_state == DataState::no_depth) {
+        return fail(SuggestReason::no_depth);
+    }
+    if (now_state == DataState::no_px4 || !latest_) {
+        return fail(SuggestReason::no_px4);
+    }
+    const Attitude& attitude = latest_->attitude;
+    const Position& position = latest_->position;
+    if (tilt_of(attitude) > config_.limits.max_tilt_deg * kDegree) {
+        return fail(SuggestReason::tilted);
+    }
+    const terrain::Grid grid = project(latest_->frame, attitude, std::nullopt);
+    const int zone_cells = config_.zone.width_cells;
+    const std::optional<double> agl = terrain::zone_depth(grid, zone_cells);
+    // §8.2 第 3 步：視野放不下一個 Z＋外圈。agl 量不到時跳過，照常搜尋
+    const Intrinsics& k = config_.camera.depth;
+    if (agl && 2.0 * *agl * (k.height / 2.0 / k.fy) < config_.zone.width_m + 2.0 * config_.zone.ring_width_m) {
+        return fail(SuggestReason::too_low);
+    }
+
+    result.places = search::places(grid, config_);
+    const std::optional<std::size_t> chosen = search::choose(result.places, config_.suggest.neighbor_rings);
+    if (!chosen) {
+        result.counts = search::count_reasons(result.places);
+        result.reason = search::most_common(result.counts);
+        return result;
+    }
+    // §8.5
+    const PlaceCheck& place = result.places[*chosen];
+    const double s = config_.grid.cell_size_m;
+    DropPoint point{};
+    point.forward_m = place.forward_cells * s;
+    point.right_m = place.right_cells * s;
+    point.depth_m = *terrain::zone_depth(grid, zone_cells, {place.forward_cells, place.right_cells});
+    const double cos_yaw = std::cos(attitude.yaw);
+    const double sin_yaw = std::sin(attitude.yaw);
+    point.north_m = position.north_m + cos_yaw * point.forward_m - sin_yaw * point.right_m;
+    point.east_m = position.east_m + sin_yaw * point.forward_m + cos_yaw * point.right_m;
+    const Tilt tilt(attitude);
+    const Vec3 o = tilt.to_horizontal(config_.camera.t_cam);
+    point.down_m = position.down_m + o[2] + point.depth_m;
+    const ImagePoint pixel = to_image(tilt, o, point.forward_m, point.right_m, point.depth_m, config_.camera.rgb);
+    point.pixel_u = static_cast<int>(std::floor(pixel.u));
+    point.pixel_v = static_cast<int>(std::floor(pixel.v));
+    if (agl) {
+        point.height_diff_m = *agl - point.depth_m;
+    }
+    result.ok = true;
+    result.reason.reset();
+    result.counts.clear();
+    result.point = point;
+    return result;
+}
+
 // §7 每幀一個結果：依序檢查，第一個成立的就是這一幀的原因
 std::optional<CheckReason> DecisionCore::check_frame(const terrain::Grid& grid, std::optional<double> agl,
                                                      const Attitude& attitude, const Position& position) const {
-    const double tilt_angle = std::acos(std::cos(attitude.roll) * std::cos(attitude.pitch));
-    if (tilt_angle > config_.limits.max_tilt_deg * kDegree) {
+    if (tilt_of(attitude) > config_.limits.max_tilt_deg * kDegree) {
         return CheckReason::tilted;
     }
     if (std::hypot(position.vx_mps, position.vy_mps) > config_.drop_check.max_speed_mps) {
@@ -252,11 +389,8 @@ bool DecisionCore::sees_zone_and_ring(double agl, const Attitude& attitude) cons
     const double a = config_.zone.width_m / 2.0 + config_.zone.ring_width_m;
     for (const double x : {-a, a}) {
         for (const double y : {-a, a}) {
-            const Vec3 b = tilt.to_body({x - o[0], y - o[1], agl});
-            // 機身 FRD → 相機光學座標：(x_c, y_c, z_c) = (y_b, −x_b, z_b)
-            const double u = k.fx * b[1] / b[2] + k.cx;
-            const double v = k.fy * -b[0] / b[2] + k.cy;
-            if (!(b[2] > 0.0 && u >= 0.0 && u < k.width && v >= 0.0 && v < k.height)) {
+            const auto [u, v, z] = to_image(tilt, o, x, y, agl, k);
+            if (!(z > 0.0 && u >= 0.0 && u < k.width && v >= 0.0 && v < k.height)) {
                 return false;
             }
         }
@@ -307,9 +441,9 @@ Results DecisionCore::on_tick(Now now) {
     std::optional<DropCheck> expired = expire(now);
     const DataState now_state = state();
     if (now_state != DataState::ok) {
-        return {Height{std::nullopt, now_state}, expired};
+        return {Height{std::nullopt, now_state}, expired, {}};
     }
-    return {{}, expired};
+    return {{}, expired, {}};
 }
 
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）

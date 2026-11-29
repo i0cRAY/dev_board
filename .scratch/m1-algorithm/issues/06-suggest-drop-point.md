@@ -1,6 +1,7 @@
 # 06: 推薦投放點
 
 Status: ready-for-agent
+Closed: 2026-11-29
 Blocked by: 04
 
 **What to build:** 操作員按「推薦」，核心掃過畫面上所有位置，回傳最近而且周圍也合格的投放點和全部座標欄位；找不到時回傳原因和各原因的數量。
@@ -46,3 +47,5 @@ Blocked by: 04
 2026-11-29（使用者決定 ST1、ST5 都選 O1）：
 - ST1：§8.6 第 4 步的平手順序（`src/core/search.cpp` 的 `most_common`）不加測試。用場景很難造出兩種原因數量剛好相同（對稱場景中間那排總會讓一邊多一個），直接測 `search::most_common` 又違反「不測內部」；規則只有三行，讀程式就看得懂。之後的 review 不用再提。
 - ST5：格子座標的三種寫法（`terrain::Zone{cx, cy}`、`PlaceCheck{forward_cells, right_cells}`、`choose` 裡的 `std::pair<int, int>`）和 `x_begin`…`y_end` 維持現狀。`forward_cells`、`right_cells` 對應 §9.2 的 forward/right；`Zone` 在內部的 `terrain.h`，公開型別不該依賴它；合成一個型別要改公開介面。之後的 review 不用再提。
+
+2026-11-29（關閉）：Merged in https://github.com/i0cRAY/dev_board/pull/8.

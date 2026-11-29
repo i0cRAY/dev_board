@@ -24,3 +24,8 @@ Blocked by: 05, 07
 - 05 的 `on_position` 對 `vx`、`vy` 不是有限值的位置**整筆不收**（連 north、east、down 也不收）。加「PX4 最新一筆超過 500 ms → `no_px4`」時，這種位置不算「收到」：PX4 一直送壞的速度時會變成 `no_px4`，這是預期的，測試要照這個寫（05 review 的 SP1）。
 - 05 的確認期限從收到請求的 `now` 算 1.5 秒，**每個事件**（姿態、位置、深度、確認請求、tick）一開始都會檢查，到了就在那個事件的結果回 `no_depth`。08 的「收幀途中過期馬上回」可以放在同一個地方。
 - QA 觀察：PX4 比深度幀晚一點到時，現在那一幀直接丟掉（沒有等 100 ms），確認會一直收不滿、1.5 秒後回 `no_depth`。08 的「內插最多等 100 ms」做完才會正常。
+
+2026-11-29（06 留下的事）：
+- 06 的推薦在最新一幀內插不到時**直接回 `no_px4`**（`tests/test_suggest.cpp` 的「suggest: without depth or PX4 data」的「the newest frame cannot be interpolated is no_px4」SUBCASE）。08 改成先等它、等下一個能用的幀最多 500 ms 時，這個 SUBCASE 要跟著改。
+- 推薦的 §8.2 第 1 步現在只看 `state()`（從沒收過資料），沒有檢查資料年齡：深度或 PX4 超過 500 ms 還是會回 `ok`（06 QA 的 S13），跟 drop_check、`height` 一樣等 08。
+- 推薦用的最新一幀存在 `latest_`（深度＋內插好的姿態、位置）；sim time 倒退時「還沒用掉的最新一幀」要清掉的就是它。

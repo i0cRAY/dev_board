@@ -17,3 +17,9 @@ Blocked by: 06
 - [ ] 推薦後機身移動並轉向 90°，被排除的仍是同一個世界位置
 - [ ] 全部位置都被排除時 `excluded`，數量進 `counts`
 - [ ] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
+
+## Comments
+
+2026-11-29（06 留下的事）：
+- `SuggestRequest` 現在只有 `request_id`，`exclude_last` 在 07 加。`search::places` 沒有排除的那一步，`PlaceCheck::reason` 和 `counts` 的 `excluded` 一律是 0；§8.3 的順序是 0 個點 → `too_high` → 排除 → `evaluate`。
+- 推薦點的世界座標已經是 `DropPoint::north_m`、`east_m`（yaw、north、east 都內插到幀時間），「上一次推薦的點」可以直接存它。drop_check 的 Z 中心世界座標要另外算：`DropCheck` 現在沒有帶最後一幀的姿態和位置。

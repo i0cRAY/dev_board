@@ -1,6 +1,7 @@
 # 05: 投放前確認：飛行狀態、合併、收幀
 
 Status: ready-for-agent
+Closed: 2026-11-28
 Blocked by: 04
 
 **What to build:** 「確認」的完整行為：太傾斜、在移動、太高、太低時告訴操作員；10 幀合併成一個結果和最主要的原因；收不到足夠的幀時 1.5 秒內回答；收幀途中再按只回新的。
@@ -46,3 +47,5 @@ Blocked by: 04
 - review 只有 P3。ST1（`DepthFrame` 寫法重複 11 份）、ST2（04 和 05 的重複測試）、ST3（命名）、ST4（只轉呼叫的 `rotate`）、SP1（速度壞掉的位置整筆不收，08 要知道）都已修正或記下。
 - ST5（`expire(now)` 在 5 個事件函式各寫一次，新增事件時可能忘了）：選 O1，保持現狀，06 的 Comments 記下新增事件要加這行和對應的測試。理由：改成包裝函式也擋不住「新事件忘了包」，真正擋得住的是「every event answers no_depth」那個測試。
 - AD1（server 在 1.5 秒內重啟時，新 session 從 1 開始的 `request_id` 會被等待中的確認擋掉，核心沒有方法讓 M2 清掉它）：選 O2，核心不改，記在 roadmap 的 M2。理由跟 O1 一樣：協定（有沒有 `session_id`、重送）還沒跟 server 組定，現在加 `reset_check()` 可能用不到或要改。
+
+2026-11-28（關閉）：Merged in https://github.com/i0cRAY/dev_board/pull/6.

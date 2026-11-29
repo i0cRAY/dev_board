@@ -8,19 +8,28 @@
 
 namespace dev_board::terrain {
 
-Grid::Grid(int half, double cell_size)
-    : half_(half), cell_size_(cell_size), cells_(static_cast<std::size_t>(2 * half) * static_cast<std::size_t>(2 * half)) {}
+Grid::Grid(int x_begin, int x_end, int y_begin, int y_end, double cell_size)
+    : x_begin_(x_begin),
+      x_end_(x_end),
+      y_begin_(y_begin),
+      y_end_(y_end),
+      cell_size_(cell_size),
+      cells_(static_cast<std::size_t>(x_end - x_begin) * static_cast<std::size_t>(y_end - y_begin)) {}
 
 const Cell& Grid::at(int ix, int iy) const {
-    return cells_[static_cast<std::size_t>(ix + half_) * static_cast<std::size_t>(2 * half_) +
-                  static_cast<std::size_t>(iy + half_)];
+    static const Cell empty;
+    if (ix < x_begin_ || ix >= x_end_ || iy < y_begin_ || iy >= y_end_) {
+        return empty;
+    }
+    return cells_[static_cast<std::size_t>(ix - x_begin_) * static_cast<std::size_t>(y_end_ - y_begin_) +
+                  static_cast<std::size_t>(iy - y_begin_)];
 }
 
 Cell* Grid::find(double x, double y) {
     // 先用浮點數比範圍再轉整數：很遠的點或 NaN 直接轉 int 是未定義行為
     const double fx = std::floor(x / cell_size_);
     const double fy = std::floor(y / cell_size_);
-    if (!(fx >= -half_ && fx < half_ && fy >= -half_ && fy < half_)) {
+    if (!(fx >= x_begin_ && fx < x_end_ && fy >= y_begin_ && fy < y_end_)) {
         return nullptr;
     }
     return const_cast<Cell*>(&at(static_cast<int>(fx), static_cast<int>(fy)));
@@ -159,11 +168,11 @@ int largest_square(const std::vector<bool>& mask, int half) {
 
 }  // namespace
 
-std::optional<double> agl(const Grid& grid, int zone_cells) {
+std::optional<double> zone_depth(const Grid& grid, int zone_cells, Zone zone) {
     const int zh = zone_cells / 2;
     std::vector<double> heights;
-    for (int ix = -zh; ix < zh; ++ix) {
-        for (int iy = -zh; iy < zh; ++iy) {
+    for (int ix = zone.cx - zh; ix < zone.cx + zh; ++ix) {
+        for (int iy = zone.cy - zh; iy < zone.cy + zh; ++iy) {
             const Cell& cell = grid.at(ix, iy);
             if (cell.valid > 0) {
                 heights.push_back(mean_h(cell));
@@ -176,14 +185,14 @@ std::optional<double> agl(const Grid& grid, int zone_cells) {
     return -median(heights);
 }
 
-std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
+std::optional<CheckReason> evaluate(const Grid& grid, const Config& config, Zone zone) {
     const Config::Evaluate& e = config.evaluate;
     const int zh = config.zone.width_cells / 2;
     const int zone_cells = config.zone.width_cells * config.zone.width_cells;
 
     int known = 0;
-    for (int ix = -zh; ix < zh; ++ix) {
-        for (int iy = -zh; iy < zh; ++iy) {
+    for (int ix = zone.cx - zh; ix < zone.cx + zh; ++ix) {
+        for (int iy = zone.cy - zh; iy < zone.cy + zh; ++iy) {
             if (!unknown(grid.at(ix, iy), e)) {
                 ++known;
             }
@@ -196,8 +205,8 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
     // 第 2 步：基準面
     const double d = e.hole_depth_m;
     std::vector<double> heights;
-    for (int ix = -zh; ix < zh; ++ix) {
-        for (int iy = -zh; iy < zh; ++iy) {
+    for (int ix = zone.cx - zh; ix < zone.cx + zh; ++ix) {
+        for (int iy = zone.cy - zh; iy < zone.cy + zh; ++iy) {
             if (!unknown(grid.at(ix, iy), e)) {
                 heights.push_back(mean_h(grid.at(ix, iy)));
             }
@@ -205,8 +214,8 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
     }
     const double h_med = median(heights);
     Cells inliers;
-    for (int ix = -zh; ix < zh; ++ix) {
-        for (int iy = -zh; iy < zh; ++iy) {
+    for (int ix = zone.cx - zh; ix < zone.cx + zh; ++ix) {
+        for (int iy = zone.cy - zh; iy < zone.cy + zh; ++iy) {
             const Cell& c = grid.at(ix, iy);
             if (!unknown(c, e) && std::abs(mean_h(c) - h_med) < d) {
                 inliers.emplace_back(ix, iy);
@@ -250,9 +259,11 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
         return CheckReason::rough;
     }
 
-    // 第 5 步：Z、外圈和外圈外面一格的 LOW/UNKNOWN、HIGH（細格中心的基準面高度）
-    const int g = grid.half();
-    const int zr = zh + config.zone.ring_cells;
+    // 第 5 步：Z、外圈和外圈外面一格的 LOW/UNKNOWN、HIGH（細格中心的基準面高度）。
+    // 以下的 (ix, iy) 都是相對 Z 中心的格子
+    const int zr = cells_to_ring_edge(config);
+    const int g = zr + 1;
+    const auto cell = [&](int ix, int iy) -> const Cell& { return grid.at(zone.cx + ix, zone.cy + iy); };
     std::vector<char> low(static_cast<std::size_t>(4 * g * g), 0);
     const auto low_at = [&](int ix, int iy) -> char& {
         return low[static_cast<std::size_t>((ix + g) * 2 * g + iy + g)];
@@ -262,12 +273,12 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
     bool high_in_ring = false;
     for (int ix = -g; ix < g; ++ix) {
         for (int iy = -g; iy < g; ++iy) {
-            const Cell& c = grid.at(ix, iy);
+            const Cell& c = cell(ix, iy);
             if (unknown(c, e)) {
                 low_at(ix, iy) = 1;
                 continue;
             }
-            const double base = plane->at((ix + 0.5) * s, (iy + 0.5) * s);
+            const double base = plane->at((zone.cx + ix + 0.5) * s, (zone.cy + iy + 0.5) * s);
             low_at(ix, iy) = base - c.h20 >= d;
             const bool in_zone = ix >= -zh && ix < zh && iy >= -zh && iy < zh;
             const bool in_ring = !in_zone && ix >= -zr && ix < zr && iy >= -zr && iy < zr;
@@ -308,8 +319,8 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config) {
     // 第 7 步：Z 的無效比例。第 1 步已確定 Z 有一半以上的格子有 ≥ 3 個有效點，分母不會是 0
     int valid = 0;
     int invalid = 0;
-    for (int ix = -zh; ix < zh; ++ix) {
-        for (int iy = -zh; iy < zh; ++iy) {
+    for (int ix = zone.cx - zh; ix < zone.cx + zh; ++ix) {
+        for (int iy = zone.cy - zh; iy < zone.cy + zh; ++iy) {
             valid += grid.at(ix, iy).valid;
             invalid += grid.at(ix, iy).invalid;
         }

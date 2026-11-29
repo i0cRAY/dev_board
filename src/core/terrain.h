@@ -27,14 +27,18 @@ struct Cell {
     double h20 = 0.0;             // 有效點 h 的第 low_percentile 百分位（§5 第 6 步），finish() 之後才有
 };
 
-// 以水平座標系原點為中心、每邊 2·half 格的細格。格子 (ix, iy) 是 ix·s ≤ x < (ix + 1)·s、
-// iy·s ≤ y < (iy + 1)·s，−half ≤ ix, iy < half
+// 水平座標系的細格。格子 (ix, iy) 是 ix·s ≤ x < (ix + 1)·s、iy·s ≤ y < (iy + 1)·s，
+// x_begin ≤ ix < x_end、y_begin ≤ iy < y_end
 class Grid {
 public:
-    Grid(int half, double cell_size);
+    Grid(int x_begin, int x_end, int y_begin, int y_end, double cell_size);
 
-    int half() const { return half_; }
+    int x_begin() const { return x_begin_; }
+    int x_end() const { return x_end_; }
+    int y_begin() const { return y_begin_; }
+    int y_end() const { return y_end_; }
     double cell_size() const { return cell_size_; }
+    // 範圍外是 0 個點的格子
     const Cell& at(int ix, int iy) const;
 
     // 落在範圍外（含 NaN、inf）的點不收
@@ -46,7 +50,10 @@ public:
 private:
     Cell* find(double x, double y);
 
-    int half_;
+    int x_begin_;
+    int x_end_;
+    int y_begin_;
+    int y_end_;
     double cell_size_;
     std::vector<Cell> cells_;
 };
@@ -54,11 +61,20 @@ private:
 // 偶數個時取中間兩個的平均（§6.1、§6.2）。不整個排序：一幀有上萬個點
 double median(std::vector<double> values);
 
-// §6.1：正下方 Z 裡有高度的細格（有效點 ≥ 1）的平均高度取中位數，取負號；不到一半時量不到
-std::optional<double> agl(const Grid& grid, int zone_cells);
+// Z 中心到外圈外緣的格數
+inline int cells_to_ring_edge(const Config& config) { return config.zone.width_cells / 2 + config.zone.ring_cells; }
 
-// 正下方的 Z（中心在原點）和它的外圈。grid 要涵蓋 Z、外圈和外圈外面一格。
-// 回傳空的代表合格（§6.2）；0 個點的格子算 UNKNOWN（§7）
-std::optional<CheckReason> evaluate(const Grid& grid, const Config& config);
+// 中心在格點 (cx·s, cy·s) 的 Z：每邊 zone_cells 格，cx − zone_cells/2 ≤ ix < cx + zone_cells/2，iy 同理
+struct Zone {
+    int cx;
+    int cy;
+};
+
+// §6.1：Z 裡有高度的細格（有效點 ≥ 1）的平均高度取中位數，取負號；不到一半時量不到。
+// Z 在正下方時是 agl，在搜尋位置時是 depth_m（§8.5）
+std::optional<double> zone_depth(const Grid& grid, int zone_cells, Zone zone = {0, 0});
+
+// Z 和它的外圈，回傳空的代表合格（§6.2）；0 個點的格子算 UNKNOWN（§7）
+std::optional<CheckReason> evaluate(const Grid& grid, const Config& config, Zone zone = {0, 0});
 
 }  // namespace dev_board::terrain

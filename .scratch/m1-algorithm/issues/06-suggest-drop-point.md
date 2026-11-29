@@ -42,3 +42,7 @@ Blocked by: 04
 - QA 觀察（不違反 spec）：§8.2 的 `too_low` 只看公式 `2·agl·tan(vfov/2) < Zw + 2r`，公式放得下但對齊細格後一個位置都擺不進去時會回 `invalid_depth`（所有位置被跳過），跟 §8.6 第 3 步「視野放不下任何一個位置」的字面有出入；窗口很窄（1.756～1.77 m）。
 
 2026-11-29（review）：ST2、ST3、ST4、ST6 用 `refactor:` 修好；SP1、follow-up 的 SP2／AD1 補進 dev_board_spec §5 第 7 步。ST1（平手順序沒有測試）、ST5（格子座標有三種寫法）問使用者中。
+
+2026-11-29（使用者決定 ST1、ST5 都選 O1）：
+- ST1：§8.6 第 4 步的平手順序（`src/core/search.cpp` 的 `most_common`）不加測試。用場景很難造出兩種原因數量剛好相同（對稱場景中間那排總會讓一邊多一個），直接測 `search::most_common` 又違反「不測內部」；規則只有三行，讀程式就看得懂。之後的 review 不用再提。
+- ST5：格子座標的三種寫法（`terrain::Zone{cx, cy}`、`PlaceCheck{forward_cells, right_cells}`、`choose` 裡的 `std::pair<int, int>`）和 `x_begin`…`y_end` 維持現狀。`forward_cells`、`right_cells` 對應 §9.2 的 forward/right；`Zone` 在內部的 `terrain.h`，公開型別不該依賴它；合成一個型別要改公開介面。之後的 review 不用再提。

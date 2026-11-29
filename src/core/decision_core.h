@@ -145,7 +145,8 @@ public:
     Results on_tick(Now now);
 
 private:
-    // §5 第 3～7 步：把一幀放進細格。half 有值時只建正下方每邊 2·half 格，沒有值時涵蓋整幀
+    // §5 第 3～7 步：把一幀放進細格。half 有值時只建正下方每邊 2·half 格，沒有值時涵蓋整幀的落點，
+    // 但不超過水平 2·far_m
     terrain::Grid project(const DepthFrame& frame, const Attitude& attitude, std::optional<int> half) const;
     DropSuggestion suggest(const SuggestRequest& request) const;
     DataState state() const;

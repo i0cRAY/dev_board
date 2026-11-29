@@ -61,6 +61,9 @@ private:
 // 偶數個時取中間兩個的平均（§6.1、§6.2）。不整個排序：一幀有上萬個點
 double median(std::vector<double> values);
 
+// Z 中心到外圈外緣的格數
+inline int cells_to_ring_edge(const Config& config) { return config.zone.width_cells / 2 + config.zone.ring_cells; }
+
 // 中心在格點 (cx·s, cy·s) 的 Z：每邊 zone_cells 格，cx − zone_cells/2 ≤ ix < cx + zone_cells/2，iy 同理
 struct Zone {
     int cx;

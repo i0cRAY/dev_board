@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 
 #include "core/angle.h"
 #include "core/search.h"
@@ -60,11 +61,25 @@ std::optional<Bracket<Sample>> bracket(const std::vector<Sample>& buffer, std::i
 
 double lerp(double from, double to, double a) { return from + a * (to - from); }
 
+// 只有確認結果（可能是空的）的事件結果
+Results with_check(std::optional<DropCheck> check) {
+    Results results;
+    results.drop_check = std::move(check);
+    return results;
+}
+
+// 高度和確認結果
+Results with_height(const Height& height, std::optional<DropCheck> check) {
+    Results results = with_check(std::move(check));
+    results.height = height;
+    return results;
+}
+
 // 調整到 −π～π
 double wrap_angle(double angle) { return std::remainder(angle, 2.0 * kPi); }
 
 // 每個原因的幀數，只列出現過的
-std::map<CheckReason, int> count_reasons(const std::vector<FrameCheck>& frames) {
+std::map<CheckReason, int> count_frame_reasons(const std::vector<FrameCheck>& frames) {
     std::map<CheckReason, int> counts;
     for (const FrameCheck& f : frames) {
         if (f.reason) {
@@ -216,7 +231,7 @@ DecisionCore::DecisionCore(const Config& config) : config_(config) {
 }
 
 Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
-    const Results expired{{}, expire(now), {}};
+    const Results expired = with_check(expire(now));
     // 任一個角度超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
     // 很大的有限值內插時也會溢位
     if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle) ||
@@ -228,7 +243,7 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
 }
 
 Results DecisionCore::on_position(const Position& position, Now now) {
-    const Results expired{{}, expire(now), {}};
+    const Results expired = with_check(expire(now));
     // 任一個值不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格；
     // 推薦點的世界座標也會是 NaN
     if (!std::isfinite(position.north_m) || !std::isfinite(position.east_m) || !std::isfinite(position.down_m) ||
@@ -254,39 +269,43 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     const DataState now_state = state();
     latest_.reset();
     if (now_state != DataState::ok) {
-        return {Height{std::nullopt, now_state}, check, {}};
+        return with_height({std::nullopt, now_state}, check);
     }
     // §5 第 2 步：姿態和位置都要夾得住才算能用
     const std::int64_t t = static_cast<std::int64_t>(frame.timestamp_ms);
     const auto attitude = bracket(attitudes_, t);
     const auto position = bracket(positions_, t);
     if (!attitude || !position) {
-        return {{}, check, {}};
+        return with_check(check);
     }
     const Attitude& a1 = *attitude->before;
     const Attitude& a2 = *attitude->after;
     const Position& p1 = *position->before;
     const Position& p2 = *position->after;
-    const double a = attitude->a;
-    const double b = position->a;
+    const double attitude_a = attitude->a;
+    const double position_a = position->a;
     // yaw 走最短角度：機頭朝南時 yaw 在 ±π 跳，直接內插會算成朝北。
     // 結果可能稍微超出 ±π，只拿來算 cos、sin，不用再調整
-    const double yaw = a1.yaw + a * wrap_angle(a2.yaw - a1.yaw);
-    const Attitude at_frame{a1.time_boot_ms, lerp(a1.roll, a2.roll, a), lerp(a1.pitch, a2.pitch, a), yaw};
-    const Position position_at_frame{p1.time_boot_ms,       lerp(p1.north_m, p2.north_m, b),
-                                     lerp(p1.east_m, p2.east_m, b), lerp(p1.down_m, p2.down_m, b),
-                                     lerp(p1.vx_mps, p2.vx_mps, b), lerp(p1.vy_mps, p2.vy_mps, b)};
+    const double yaw = a1.yaw + attitude_a * wrap_angle(a2.yaw - a1.yaw);
+    const Attitude at_frame{a1.time_boot_ms, lerp(a1.roll, a2.roll, attitude_a), lerp(a1.pitch, a2.pitch, attitude_a),
+                            yaw};
+    const Position position_at_frame{p1.time_boot_ms,
+                                     lerp(p1.north_m, p2.north_m, position_a),
+                                     lerp(p1.east_m, p2.east_m, position_a),
+                                     lerp(p1.down_m, p2.down_m, position_a),
+                                     lerp(p1.vx_mps, p2.vx_mps, position_a),
+                                     lerp(p1.vy_mps, p2.vy_mps, position_a)};
     latest_ = UsableFrame{frame, at_frame, position_at_frame};
-    const terrain::Grid grid = project(frame, at_frame, config_.zone.width_cells / 2 + config_.zone.ring_cells + 1);
+    const terrain::Grid grid = project(frame, at_frame, terrain::cells_to_ring_edge(config_) + 1);
     const std::optional<double> height = terrain::zone_depth(grid, config_.zone.width_cells);
     if (check_) {
         check = collect(frame, check_frame(grid, height, at_frame, position_at_frame));
     }
-    return {Height{height, DataState::ok}, check, {}};
+    return with_height({height, DataState::ok}, check);
 }
 
 Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
-    const Results expired{{}, expire(now), {}};
+    const Results expired = with_check(expire(now));
     // 只跟等待中的確認比：比它小或相同（重送）的不取代它（05 的決定 O1）
     if (check_ && request.request_id <= check_->request_id) {
         return expired;
@@ -296,7 +315,7 @@ Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
 }
 
 Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now) {
-    Results results{{}, expire(now), {}};
+    Results results = with_check(expire(now));
     results.drop_suggestion = suggest(request);
     return results;
 }
@@ -416,7 +435,7 @@ std::optional<DropCheck> DecisionCore::collect(const DepthFrame& frame, std::opt
     }
     // §7：合格幀數 ≥ min_pass 就合格；否則取最多的原因，平手時取排前面的（CheckReason 的順序）
     DropCheck result{check_->request_id, frame.timestamp_ms, true, std::nullopt, {}, frames};
-    const std::map<CheckReason, int> counts = count_reasons(frames);
+    const std::map<CheckReason, int> counts = count_frame_reasons(frames);
     const auto passed = std::count_if(frames.begin(), frames.end(), [](const FrameCheck& f) { return !f.reason; });
     if (passed < config_.drop_check.min_pass) {
         result.ok = false;
@@ -434,7 +453,7 @@ std::optional<DropCheck> DecisionCore::expire(Now now) {
         return std::nullopt;
     }
     DropCheck result{check_->request_id, last_frame_timestamp_, false, CheckReason::no_depth,
-                     count_reasons(check_->frames), check_->frames};
+                     count_frame_reasons(check_->frames), check_->frames};
     check_.reset();
     return result;
 }
@@ -443,9 +462,9 @@ Results DecisionCore::on_tick(Now now) {
     std::optional<DropCheck> expired = expire(now);
     const DataState now_state = state();
     if (now_state != DataState::ok) {
-        return {Height{std::nullopt, now_state}, expired, {}};
+        return with_height({std::nullopt, now_state}, expired);
     }
-    return {{}, expired, {}};
+    return with_check(expired);
 }
 
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）

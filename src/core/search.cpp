@@ -24,7 +24,7 @@ bool all_have_points(const terrain::Grid& grid, int x0, int x1, int y0, int y1) 
 
 std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config) {
     const int zone_cells = config.zone.width_cells;
-    const int zr = zone_cells / 2 + config.zone.ring_cells;  // Z 中心到外圈外緣的格數
+    const int zr = terrain::cells_to_ring_edge(config);
     std::vector<PlaceCheck> result;
     // Z＋外圈要整個在細格的範圍裡，範圍外都是 0 個點
     for (int cx = grid.x_begin() + zr; cx <= grid.x_end() - zr; ++cx) {

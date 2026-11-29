@@ -261,8 +261,8 @@ std::optional<CheckReason> evaluate(const Grid& grid, const Config& config, Zone
 
     // 第 5 步：Z、外圈和外圈外面一格的 LOW/UNKNOWN、HIGH（細格中心的基準面高度）。
     // 以下的 (ix, iy) 都是相對 Z 中心的格子
-    const int g = zh + config.zone.ring_cells + 1;
-    const int zr = zh + config.zone.ring_cells;
+    const int zr = cells_to_ring_edge(config);
+    const int g = zr + 1;
     const auto cell = [&](int ix, int iy) -> const Cell& { return grid.at(zone.cx + ix, zone.cy + iy); };
     std::vector<char> low(static_cast<std::size_t>(4 * g * g), 0);
     const auto low_at = [&](int ix, int iy) -> char& {

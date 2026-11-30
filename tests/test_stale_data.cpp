@@ -625,3 +625,88 @@ TEST_CASE("stale: no usable frame for 500 ms counts from when the last usable fr
     REQUIRE(tick.height.has_value());
     CHECK(name(tick.height->state) == "no_px4");
 }
+
+// 深度停了不到 500 ms（沒過期）又恢復，PX4 一直正常：恢復的幀在等 PX4 的後一筆時是在等，
+// 沒收到幀不算「沒有能用的幀」
+TEST_CASE("stale: after a depth pause under 500 ms, the frame waiting for PX4 is waited for") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 1400, false);  // 深度停在 1000 ms，PX4 照常
+    CHECK_FALSE(link.frame(1450, 1450).height.has_value());
+    CHECK_FALSE(link.tick(1501).height.has_value());
+    CHECK_FALSE(link.suggest(1501).drop_suggestion.has_value());
+    link.attitude(1500, 1505);
+    const Results results = link.position(1500, 1505);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "ok");
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+}
+
+// PX4 的時間一直快 2 秒，每一幀都被丟掉；深度停超過 500 ms 再恢復，恢復的幀也被丟掉時馬上是 no_px4，
+// 不從恢復的那一幀重新算 500 ms
+TEST_CASE("stale: frames still dropped after a depth gap are no_px4 at once") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.set_px4_offset(2000);
+    link.run(2000, 2600);
+    link.run(2700, 3200, false);  // 深度停在 2600 ms
+    link.frame(3210, 3210);
+    const Results tick = link.tick(3215);
+    REQUIRE(tick.height.has_value());
+    CHECK(name(tick.height->state) == "no_px4");
+}
+
+// 深度停之前最後一幀內插不到；停超過 500 ms 再恢復時，恢復的幀在等 PX4 就是在等，
+// 停之前的失敗不算到恢復之後
+TEST_CASE("stale: a failed frame before a depth gap does not carry over after depth comes back") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1150, 1050);  // PX4 只到 1000 ms，差 150 ms 內插不到
+    const Results failed = link.tick(1150);
+    REQUIRE(failed.height.has_value());
+    REQUIRE(name(failed.height->state) == "no_px4");
+    link.run(1100, 3000, false);  // 深度停在 1050 ms，PX4 照常
+    CHECK_FALSE(link.frame(3010, 3010).height.has_value());
+    CHECK_FALSE(link.tick(3015).height.has_value());
+    CHECK_FALSE(link.check(3015).drop_check.has_value());
+    CHECK_FALSE(link.suggest(3015).drop_suggestion.has_value());
+    link.attitude(3100, 3050);
+    const Results results = link.position(3100, 3050);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "ok");
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+}
+
+// 等內插的幀到處理時深度已經過期、也內插不到：兩個都成立時是 no_depth（§5）
+TEST_CASE("stale: a waiting frame that cannot be interpolated after depth has gone stale is no_depth") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);  // 等 PX4 的後一筆
+    const Results results = link.attitude(1200, 1600);  // 跟前一筆差 200 ms，內插不到
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "no_depth");
+}
+
+// 判成不能用的幀之後又有能用的幀：之前的不能用不再算。之後深度停了不到 500 ms，恢復的幀在等 PX4 就是在等
+TEST_CASE("stale: a usable frame clears earlier unusable ones") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1150, 1050);  // PX4 只到 1000 ms，差 150 ms 內插不到
+    link.px4(1150, 1150);
+    const Results failed = link.tick(1150);
+    REQUIRE(failed.height.has_value());
+    REQUIRE(name(failed.height->state) == "no_px4");
+    link.px4(1200, 1200);
+    const Results usable = link.frame(1200, 1200);
+    REQUIRE(usable.height.has_value());
+    REQUIRE(name(usable.height->state) == "ok");
+    link.run(1300, 1600, false);  // 深度停在 1200 ms，PX4 照常
+    link.frame(1650, 1650);       // 等 PX4 的後一筆
+    CHECK_FALSE(link.tick(1701).height.has_value());
+}

@@ -173,7 +173,8 @@ private:
     void finish(Now now, Results& results);
     // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）。最近處理完的幀內插不到也是 no_px4
     DataState state(Now now) const;
-    // 只看資料年齡：深度幀、姿態、位置最後收到，或連續沒有能用的幀，超過 timing.data_max_age_ms 就過期
+    // 只看資料年齡：深度幀、姿態、位置最後收到，或連續沒有能用的幀，超過 timing.data_max_age_ms 就過期。
+    // 「連續沒有能用的幀」要這段時間真的有幀判成不能用才算；深度停過再恢復時，停之前的不能用不算
     DataState freshness(Now now) const;
     // 沒收過，或最後收到超過 timing.data_max_age_ms
     bool stale(const std::optional<Now>& at, Now now) const;
@@ -250,6 +251,7 @@ private:
     std::optional<UsableFrame> latest_;
     std::optional<PendingSuggestion> pending_suggestion_;
     bool newest_failed_ = false;  // 最近處理完的幀內插不到（§5 的表：no_px4）
+    bool unusable_seen_ = false;  // 最後一個能用的幀之後，有幀判成不能用（比緩衝早被丟掉或內插不到）
     std::optional<std::int64_t> depth_time_;  // 上一個深度幀、PX4 訊息（姿態或位置）的時間
     std::optional<std::int64_t> px4_time_;
     std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的

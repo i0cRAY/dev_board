@@ -239,6 +239,7 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
         return expired;
     }
     remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
+    see_sim_time(attitude.time_boot_ms);
     return expired;
 }
 
@@ -251,6 +252,7 @@ Results DecisionCore::on_position(const Position& position, Now now) {
         return expired;
     }
     remember(positions_, position, config_.timing.px4_buffer_ms);
+    see_sim_time(position.time_boot_ms);
     return expired;
 }
 
@@ -266,6 +268,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     std::optional<DropCheck> check = expire(now);
     depth_seen_ = true;
     last_frame_timestamp_ = frame.timestamp_ms;
+    see_sim_time(frame.timestamp_ms);
     const DataState now_state = state();
     latest_.reset();
     if (now_state != DataState::ok) {
@@ -300,6 +303,10 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     const std::optional<double> height = terrain::zone_depth(grid, config_.zone.width_cells);
     if (check_) {
         check = collect(frame, check_frame(grid, height, at_frame, position_at_frame));
+        // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
+        if (check && check->reason && terrain::is_terrain(*check->reason)) {
+            excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
+        }
     }
     return with_height({height, DataState::ok}, check);
 }
@@ -316,8 +323,42 @@ Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
 
 Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now) {
     Results results = with_check(expire(now));
+    // §8.8：先排除上一次推薦的點，再做前置檢查
+    if (request.exclude_last && last_suggested_) {
+        excluded_.push_back({*last_suggested_, *sim_time_ms_});
+        last_suggested_.reset();
+    }
+    forget_expired_exclusions();
     results.drop_suggestion = suggest(request);
+    if (results.drop_suggestion->ok) {
+        last_suggested_ = WorldPoint{results.drop_suggestion->point->north_m, results.drop_suggestion->point->east_m};
+    }
     return results;
+}
+
+void DecisionCore::see_sim_time(std::uint64_t time_ms) {
+    if (!sim_time_ms_ || time_ms > *sim_time_ms_) {
+        sim_time_ms_ = time_ms;
+    }
+}
+
+void DecisionCore::forget_expired_exclusions() {
+    if (!sim_time_ms_) {
+        return;
+    }
+    const std::uint64_t now = *sim_time_ms_;
+    const auto expire_ms = static_cast<std::uint64_t>(config_.suggest.exclude_expire_ms);
+    excluded_.erase(std::remove_if(excluded_.begin(), excluded_.end(),
+                                   [&](const Exclusion& e) { return now - e.added_ms >= expire_ms; }),
+                    excluded_.end());
+}
+
+DecisionCore::WorldPoint DecisionCore::to_world(const Position& position, double yaw, double forward_m,
+                                                double right_m) {
+    const double cos_yaw = std::cos(yaw);
+    const double sin_yaw = std::sin(yaw);
+    return {position.north_m + cos_yaw * forward_m - sin_yaw * right_m,
+            position.east_m + sin_yaw * forward_m + cos_yaw * right_m};
 }
 
 // §8.2～8.6
@@ -350,7 +391,15 @@ DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
         return fail(SuggestReason::too_low);
     }
 
-    result.places = search::places(grid, config_);
+    // §8.8：Z 中心離清單中任一點的水平距離 < 排除半徑就跳過
+    const double s = config_.grid.cell_size_m;
+    const double radius = config_.suggest.exclude_radius_m;
+    result.places = search::places(grid, config_, [&](int forward_cells, int right_cells) {
+        const WorldPoint centre = to_world(position, attitude.yaw, forward_cells * s, right_cells * s);
+        return std::any_of(excluded_.begin(), excluded_.end(), [&](const Exclusion& e) {
+            return std::hypot(centre.north_m - e.point.north_m, centre.east_m - e.point.east_m) < radius;
+        });
+    });
     const std::optional<std::size_t> chosen = search::choose(result.places, config_.suggest.neighbor_rings);
     if (!chosen) {
         result.counts = search::count_reasons(result.places);
@@ -359,15 +408,13 @@ DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
     }
     // §8.5
     const PlaceCheck& place = result.places[*chosen];
-    const double s = config_.grid.cell_size_m;
     DropPoint point{};
     point.forward_m = place.forward_cells * s;
     point.right_m = place.right_cells * s;
     point.depth_m = *terrain::zone_depth(grid, zone_cells, {place.forward_cells, place.right_cells});
-    const double cos_yaw = std::cos(attitude.yaw);
-    const double sin_yaw = std::sin(attitude.yaw);
-    point.north_m = position.north_m + cos_yaw * point.forward_m - sin_yaw * point.right_m;
-    point.east_m = position.east_m + sin_yaw * point.forward_m + cos_yaw * point.right_m;
+    const WorldPoint world = to_world(position, attitude.yaw, point.forward_m, point.right_m);
+    point.north_m = world.north_m;
+    point.east_m = world.east_m;
     const Tilt tilt(attitude);
     const Vec3 o = tilt.to_horizontal(config_.camera.t_cam);
     point.down_m = position.down_m + o[2] + point.depth_m;

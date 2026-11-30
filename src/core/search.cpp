@@ -22,7 +22,8 @@ bool all_have_points(const terrain::Grid& grid, int x0, int x1, int y0, int y1) 
 
 }  // namespace
 
-std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config) {
+std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config,
+                               const std::function<bool(int, int)>& excluded) {
     const int zone_cells = config.zone.width_cells;
     const int zr = terrain::cells_to_ring_edge(config);
     std::vector<PlaceCheck> result;
@@ -38,9 +39,10 @@ std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config) 
             const std::optional<double> depth = terrain::zone_depth(grid, zone_cells, {cx, cy});
             if (depth && *depth > config.suggest.max_distance_m) {
                 place.reason = SuggestReason::too_high;
+            } else if (excluded(cx, cy)) {
+                place.reason = SuggestReason::excluded;
             } else if (const std::optional<CheckReason> reason = terrain::evaluate(grid, config, {cx, cy})) {
-                place.reason = *reason == CheckReason::invalid_depth ? SuggestReason::invalid_depth
-                                                                     : SuggestReason::terrain;
+                place.reason = terrain::is_terrain(*reason) ? SuggestReason::terrain : SuggestReason::invalid_depth;
             }
             result.push_back(place);
         }

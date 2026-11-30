@@ -3,6 +3,7 @@ add_executable(dev_board_tests
   test_config.cpp
   test_downsample.cpp
   test_drop_check.cpp
+  test_exclusion.cpp
   test_height.cpp
   test_suggest.cpp
   test_synthetic_depth.cpp

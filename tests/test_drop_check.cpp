@@ -72,13 +72,13 @@ DepthFrame frame_of(const Config& config, std::uint32_t frame_id, const std::vec
     return {frame_id, timestamp_ms, config.camera.depth.width, config.camera.depth.height, depth};
 }
 
-// 先送一幀（frame_id 0，sim time 0），按「確認」後依序送 depths 的每一張（frame_id 1、2、…，
+// PX4 每 100 ms 一筆停在 pose。先送一幀（frame_id 0，sim time 0），按「確認」後依序送 depths 的每一張（frame_id 1、2、…，
 // sim time 100、200、… ms），回傳最後一幀產生的結果。前面的幀不能有結果。vx、vy 是 PX4 的水平速度（北、東）
 std::optional<DropCheck> drop_check(const Config& config, const Pose& pose,
                                     const std::vector<std::vector<std::uint16_t>>& depths, double vx = 0.0,
                                     double vy = 0.0) {
     DecisionCore core(config);
-    for (const std::uint32_t t : {0u, 1000u}) {
+    for (std::uint32_t t = 0; t <= 1000; t += 100) {
         core.on_attitude({t, pose.roll, pose.pitch, pose.yaw}, at(0));
         core.on_position({t, pose.north_m, pose.east_m, pose.down_m, vx, vy}, at(0));
     }
@@ -215,7 +215,7 @@ TEST_CASE("drop check: moving faster than the limit") {
 }
 
 // 速度不是有限值的位置整筆不收：收了會內插出 NaN，NaN > 0.3 不成立，在移動也會判合格。
-// 0 和 1000 ms 是 1 m/s，50 ms 多一筆壞的
+// 0～1000 ms 每 100 ms 一筆 1 m/s，50 ms 多一筆壞的
 TEST_CASE("drop check: a position whose speed is not finite is ignored") {
     const Config config = load_config(kConfigPath);
     const Pose pose = hover(3.0);
@@ -225,10 +225,10 @@ TEST_CASE("drop check: a position whose speed is not finite is ignored") {
     SUBCASE("vx inf") { bad.vx_mps = HUGE_VAL; }
     SUBCASE("vy -inf") { bad.vy_mps = -HUGE_VAL; }
     DecisionCore core(config);
-    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-    core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
-    core.on_position({0, 0.0, 0.0, pose.down_m, 1.0, 0.0}, at(0));
-    core.on_position({1000, 0.0, 0.0, pose.down_m, 1.0, 0.0}, at(0));
+    for (std::uint32_t t = 0; t <= 1000; t += 100) {
+        core.on_attitude({t, 0.0, 0.0, 0.0}, at(0));
+        core.on_position({t, 0.0, 0.0, pose.down_m, 1.0, 0.0}, at(0));
+    }
     core.on_position(bad, at(0));
     core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({3}, at(0));
@@ -239,7 +239,8 @@ TEST_CASE("drop check: a position whose speed is not finite is ignored") {
     CHECK(verdict_of(config, result) == "moving");
 }
 
-// PX4 的速度內插到幀時間：sim time 0 → 1000 ms 從 0 加速到 0.55 m/s，第 k 幀（k·100 ms）是 0.055·k m/s
+// PX4 的速度內插到幀時間：sim time 0 → 1000 ms 從 0 等加速到 0.55 m/s（每 100 ms 一筆），t ms 是 0.00055·t m/s。
+// 540 ms 是 0.297（合格），用了後一筆（600 ms）會是 0.33；560 ms 是 0.308（moving），用了前一筆（500 ms）會是 0.275
 TEST_CASE("drop check: the speed of each frame is interpolated to the frame time") {
     const Config config = load_config(kConfigPath);
     const Pose pose = hover(3.0);
@@ -249,15 +250,16 @@ TEST_CASE("drop check: the speed of each frame is interpolated to the frame time
     SUBCASE("north") { vx = 0.55; }
     SUBCASE("east") { vy = 0.55; }
     DecisionCore core(config);
-    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-    core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
-    core.on_position({0, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
-    core.on_position({1000, 0.0, 0.0, pose.down_m, vx, vy}, at(0));
+    for (std::uint32_t t = 0; t <= 1000; t += 100) {
+        core.on_attitude({t, 0.0, 0.0, 0.0}, at(0));
+        core.on_position({t, 0.0, 0.0, pose.down_m, vx * t / 1000.0, vy * t / 1000.0}, at(0));
+    }
     core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({3}, at(0));
     std::optional<DropCheck> result;
-    for (std::uint32_t id = 1; id <= 10; ++id) {
-        result = core.on_depth(frame_of(config, id, flat, 100u * id), at(0)).drop_check;
+    std::uint32_t id = 0;
+    for (const std::uint32_t t : {140u, 240u, 340u, 440u, 540u, 560u, 660u, 760u, 860u, 960u}) {
+        result = core.on_depth(frame_of(config, ++id, flat, t), at(0)).drop_check;
     }
     REQUIRE(result.has_value());
     REQUIRE(result->frames.size() == 10);

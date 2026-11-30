@@ -34,11 +34,11 @@ class Flight {
 public:
     explicit Flight(const Config& config) : config_(config), core_(config) {}
 
-    // PX4 在 sim time t − 100、t + 100 ms 停在 pose（速度 vx、vy），送一幀 sim time t 的深度。
+    // PX4 在 sim time t − 100、t、t + 100 ms 停在 pose（速度 vx、vy），送一幀 sim time t 的深度。
     // 換姿態的兩幀要隔 200 ms 以上，內插才不會用到上一個姿態
     Results look(const Scene& scene, const Pose& pose, std::uint32_t t, double vx = 0.0, double vy = 0.0,
                  const synthetic::Options& options = {}) {
-        for (const std::uint32_t px4 : {t - 100, t + 100}) {
+        for (const std::uint32_t px4 : {t - 100, t, t + 100}) {
             core_.on_attitude({px4, pose.roll, pose.pitch, pose.yaw}, at(t));
             core_.on_position({px4, pose.north_m, pose.east_m, pose.down_m, vx, vy}, at(t));
         }
@@ -64,6 +64,19 @@ public:
     // 按「推薦」；exclude_last 是「換一個」
     DropSuggestion suggest(bool exclude_last = false) {
         const Results results = core_.on_suggest_request({++request_id_, exclude_last}, at(now_));
+        REQUIRE(results.drop_suggestion.has_value());
+        return *results.drop_suggestion;
+    }
+
+    // 按「推薦」，最新一幀還不能用，結果要等
+    void suggest_later(bool exclude_last = false) {
+        REQUIRE_FALSE(core_.on_suggest_request({++request_id_, exclude_last}, at(now_)).drop_suggestion.has_value());
+    }
+
+    // 本機時鐘往前 ms，回傳這時出來的推薦結果
+    DropSuggestion wait(std::uint32_t ms) {
+        now_ += ms;
+        const Results results = core_.on_tick(at(now_));
         REQUIRE(results.drop_suggestion.has_value());
         return *results.drop_suggestion;
     }
@@ -454,8 +467,9 @@ TEST_CASE("exclusion: the last known sim time comes from whichever source is ahe
         CHECK(apart(*first.point, *later.point) == 0.0);
     }
     SUBCASE("a frame runs ahead of PX4: another one is added at the frame time") {
-        flight.frame_only(hover(7.5), 5000);  // 內插不到，推薦回 no_px4，但仍先排除
-        CHECK(name(flight.suggest(true).reason) == "no_px4");
+        flight.frame_only(hover(7.5), 5000);  // 內插不到，推薦等到資料過期才回（失敗），但仍先排除
+        flight.suggest_later(true);
+        CHECK_FALSE(flight.wait(501).ok);
         flight.look({}, hover(7.5), 5000 + kFiveMinutesMs - 100 - 1);
         const DropSuggestion later = flight.suggest();
         REQUIRE(later.ok);

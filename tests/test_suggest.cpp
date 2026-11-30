@@ -39,10 +39,10 @@ struct Suggested {
     std::optional<Height> height;
 };
 
-// PX4 停在 pose（sim time 0 和 1000 ms），送一幀 sim time 500 ms 的深度，再按「推薦」
+// PX4 停在 pose（sim time 450 和 550 ms），送一幀 sim time 500 ms 的深度，再按「推薦」
 Suggested suggest(const Config& config, const Pose& pose, const std::vector<std::uint16_t>& depth) {
     DecisionCore core(config);
-    for (const std::uint32_t t : {0u, 1000u}) {
+    for (const std::uint32_t t : {450u, 550u}) {
         core.on_attitude({t, pose.roll, pose.pitch, pose.yaw}, at(0));
         core.on_position({t, pose.north_m, pose.east_m, pose.down_m, 0.0, 0.0}, at(0));
     }
@@ -171,15 +171,6 @@ TEST_CASE("suggest: without depth or PX4 data") {
     }
     SUBCASE("only depth is no_px4") {
         core.on_depth({1, 300, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
-        expected = "no_px4";
-        timestamp = 300;
-    }
-    // §5：推薦要先等內插，最多 500 ms（08）；現在不等
-    SUBCASE("the newest frame cannot be interpolated is no_px4") {
-        core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-        core.on_position({0, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
-        core.on_depth({1, 0, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
-        core.on_depth({2, 300, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
         expected = "no_px4";
         timestamp = 300;
     }
@@ -485,21 +476,21 @@ TEST_CASE("suggest: yaw is interpolated the short way round") {
         yaw_before = 179.0;
         yaw_after = -179.0;
         expected_yaw = 180.0;
-        frame_time = 500;
+        frame_time = 50;
     }
     SUBCASE("170 to -170 degrees, a quarter of the way is 175") {
         yaw_before = 170.0;
         yaw_after = -170.0;
         expected_yaw = 175.0;
-        frame_time = 250;
+        frame_time = 25;
     }
     Pose pose = hover(7.5);
     pose.yaw = expected_yaw * kDegree;
     DecisionCore core(config);
     core.on_attitude({0, 0.0, 0.0, yaw_before * kDegree}, at(0));
-    core.on_attitude({1000, 0.0, 0.0, yaw_after * kDegree}, at(0));
+    core.on_attitude({100, 0.0, 0.0, yaw_after * kDegree}, at(0));
     core.on_position({0, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
-    core.on_position({1000, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
+    core.on_position({100, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
     core.on_depth({1, frame_time, config.camera.depth.width, config.camera.depth.height,
                    synthetic::synthesize_depth(cross_below(0.0, 0.0), config.camera, pose)},
                   at(0));
@@ -520,14 +511,14 @@ TEST_CASE("suggest: the drone's position is interpolated to the frame time") {
     const Pose pose = hover(7.5);
     DecisionCore core(config);
     core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-    core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
+    core.on_attitude({100, 0.0, 0.0, 0.0}, at(0));
     core.on_position({0, 10.0, -4.0, -7.0, 0.0, 0.0}, at(0));
-    core.on_position({1000, 14.0, 0.0, -9.0, 0.0, 0.0}, at(0));
-    // 幀時間 250 ms：(11, −3, −7.5)
+    core.on_position({100, 14.0, 0.0, -9.0, 0.0, 0.0}, at(0));
+    // 幀時間 25 ms：(11, −3, −7.5)
     Pose at_frame = pose;
     at_frame.north_m = 11.0;
     at_frame.east_m = -3.0;
-    core.on_depth({1, 250, config.camera.depth.width, config.camera.depth.height,
+    core.on_depth({1, 25, config.camera.depth.width, config.camera.depth.height,
                    synthetic::synthesize_depth({}, config.camera, at_frame)},
                   at(0));
     const Results results = core.on_suggest_request({1}, at(0));
@@ -714,7 +705,7 @@ TEST_CASE("suggest: the same data gives the same result twice") {
     synthetic::Options options;
     options.noise_stddev_m = 0.02;
     DecisionCore core(config);
-    for (const std::uint32_t t : {0u, 1000u}) {
+    for (const std::uint32_t t : {450u, 550u}) {
         core.on_attitude({t, pose.roll, pose.pitch, pose.yaw}, at(0));
         core.on_position({t, pose.north_m, pose.east_m, pose.down_m, 0.0, 0.0}, at(0));
     }
@@ -743,17 +734,17 @@ TEST_CASE("suggest: an attitude with yaw outside +-pi or not finite is ignored")
     const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, pose);
     DecisionCore core(config);
     core.on_position({0, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
-    core.on_position({1000, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
+    core.on_position({100, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
     core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-    Attitude bad{1000, 0.0, 0.0, 0.0};
+    Attitude bad{100, 0.0, 0.0, 0.0};
     SUBCASE("NaN") { bad.yaw = std::numeric_limits<double>::quiet_NaN(); }
     SUBCASE("inf") { bad.yaw = std::numeric_limits<double>::infinity(); }
     SUBCASE("-4") { bad.yaw = -4.0; }
     SUBCASE("just past float pi") { bad.yaw = 3.1416; }
     core.on_attitude(bad, at(0));
-    // 沒收到 1000 ms 那一筆時，500 ms 的幀內插不到
-    core.on_depth({1, 500, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
-    CHECK(name(core.on_suggest_request({1}, at(0)).drop_suggestion->reason) == "no_px4");
+    // 沒收到 100 ms 那一筆時，50 ms 的幀要等後一筆，還沒有高度
+    CHECK_FALSE(core.on_depth({1, 50, config.camera.depth.width, config.camera.depth.height, flat}, at(0))
+                    .height.has_value());
 }
 
 TEST_CASE("suggest: an attitude with yaw at +-pi in float is kept") {
@@ -772,15 +763,16 @@ TEST_CASE("suggest: a position whose north, east or down is not finite is ignore
     const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, hover(7.5));
     DecisionCore core(config);
     core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
-    core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
+    core.on_attitude({100, 0.0, 0.0, 0.0}, at(0));
     core.on_position({0, 0.0, 0.0, -7.5, 0.0, 0.0}, at(0));
-    Position bad{1000, 0.0, 0.0, -7.5, 0.0, 0.0};
+    Position bad{100, 0.0, 0.0, -7.5, 0.0, 0.0};
     SUBCASE("north NaN") { bad.north_m = std::numeric_limits<double>::quiet_NaN(); }
     SUBCASE("east inf") { bad.east_m = std::numeric_limits<double>::infinity(); }
     SUBCASE("down -inf") { bad.down_m = -std::numeric_limits<double>::infinity(); }
     core.on_position(bad, at(0));
-    core.on_depth({1, 500, config.camera.depth.width, config.camera.depth.height, flat}, at(0));
-    CHECK(name(core.on_suggest_request({1}, at(0)).drop_suggestion->reason) == "no_px4");
+    // 沒收到 100 ms 那一筆時，50 ms 的幀要等後一筆，還沒有高度
+    CHECK_FALSE(core.on_depth({1, 50, config.camera.depth.width, config.camera.depth.height, flat}, at(0))
+                    .height.has_value());
 }
 
 // 斜面上基準面是斜的，每個位置的 LOW、HIGH 要用那個位置的細格中心算。

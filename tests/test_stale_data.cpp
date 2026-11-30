@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -94,6 +95,8 @@ public:
         attitude(sim_ms, now_ms);
         position(sim_ms, now_ms);
     }
+    std::uint32_t last_frame_id() const { return frame_id_; }
+    std::uint32_t last_request_id() const { return request_id_; }
     Results frame(std::int64_t sim_ms, std::int64_t now_ms) {
         return core_.on_depth({++frame_id_, static_cast<std::uint64_t>(sim_ms), config_.camera.depth.width,
                                config_.camera.depth.height, depth_},
@@ -234,4 +237,295 @@ TEST_CASE("stale: a check collecting frames answers once data goes stale, counti
     CHECK(name(results.drop_check->reason) == expected);
     CHECK(results.drop_check->counts == std::map<CheckReason, int>{{CheckReason::hole, frames}});
     CHECK(results.drop_check->frames.size() == static_cast<std::size_t>(frames));
+}
+
+// §5 第 2 步：後一筆還沒到時先等，100 ms 內到了就用它內插
+TEST_CASE("interpolation: a frame waits for the later PX4 samples and is used when they arrive") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    CHECK_FALSE(link.frame(1050, 1050).height.has_value());
+    CHECK_FALSE(link.attitude(1100, 1080).height.has_value());
+    const Results results = link.position(1100, 1090);
+    REQUIRE(results.height.has_value());
+    CHECK(results.height->state == DataState::ok);
+    REQUIRE(results.height->agl.has_value());
+    CHECK(std::abs(*results.height->agl - 3.0) < 0.005);
+}
+
+// 等了 100 ms（本機時鐘）後一筆還沒到：最後一筆跟幀時間差 ≤ 100 ms 就直接用
+TEST_CASE("interpolation: after waiting 100 ms the last PX4 sample within 100 ms is used as it is") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    CHECK_FALSE(link.frame(1100, 1050).height.has_value());
+    CHECK_FALSE(link.tick(1149).height.has_value());
+    const Results results = link.tick(1150);
+    REQUIRE(results.height.has_value());
+    CHECK(results.height->state == DataState::ok);
+    REQUIRE(results.height->agl.has_value());
+    CHECK(std::abs(*results.height->agl - 3.0) < 0.005);
+}
+
+// 等了 100 ms，最後一筆跟幀時間差超過 100 ms：內插不到，高度和確認都是 no_px4（§5 的表）
+TEST_CASE("interpolation: after waiting 100 ms a frame more than 100 ms past the last PX4 sample is no_px4") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    CHECK_FALSE(link.frame(1101, 1050).height.has_value());
+    CHECK_FALSE(link.tick(1149).height.has_value());
+    const Results results = link.tick(1150);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "no_px4");
+    CHECK_FALSE(results.height->agl.has_value());
+    const Results check = link.check(1150);
+    REQUIRE(check.drop_check.has_value());
+    CHECK(name(check.drop_check->reason) == "no_px4");
+}
+
+// 前後兩筆的間距 > 100 ms（PX4 斷過線）：內插不到。剛好 100 ms 照常內插
+TEST_CASE("interpolation: PX4 samples more than 100 ms apart around the frame are no_px4") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    SUBCASE("101 ms apart") {
+        link.px4(1101, 1010);
+        const Results results = link.frame(1050, 1020);
+        REQUIRE(results.height.has_value());
+        CHECK(name(results.height->state) == "no_px4");
+        CHECK_FALSE(results.height->agl.has_value());
+    }
+    SUBCASE("100 ms apart") {
+        link.px4(1100, 1010);
+        const Results results = link.frame(1050, 1020);
+        REQUIRE(results.height.has_value());
+        CHECK(name(results.height->state) == "ok");
+        CHECK(results.height->agl.has_value());
+    }
+}
+
+// PX4 跟深度的時間差 2 秒：快 2 秒時每一幀都比緩衝早、被丟掉，連續 500 ms 沒有能用的幀；
+// 慢 2 秒時每一幀都等不到後一筆
+TEST_CASE("stale: PX4 time 2 s off from depth is no_px4") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    SUBCASE("PX4 ahead") { link.set_px4_offset(2000); }
+    SUBCASE("PX4 behind") { link.set_px4_offset(-2000); }
+    link.run(2000, 2600);
+    all_report(link, 2600, "no_px4");
+}
+
+// 每一幀都被丟掉時，從第一幀算起超過 500 ms 才是 no_px4
+TEST_CASE("stale: frames dropped for 500 ms are no_px4 only after that") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.set_px4_offset(2000);
+    link.run(2000, 2500);
+    CHECK_FALSE(link.tick(2500).height.has_value());
+    const Results tick = link.tick(2501);
+    REQUIRE(tick.height.has_value());
+    CHECK(name(tick.height->state) == "no_px4");
+}
+
+// 過期的資料不拿來算任何結果：PX4 一次送到 sim time 2000 ms 後就停了，之後的幀雖然夾得住，
+// 最後一筆超過 500 ms 時仍是 no_px4
+TEST_CASE("stale: PX4 samples that cover the frame are not used once PX4 has gone stale") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    for (std::int64_t t = 1100; t <= 2000; t += 100) {
+        link.px4(t, 1000);
+    }
+    CHECK(link.frame(1500, 1500).height->agl.has_value());
+    const Results results = link.frame(1501, 1501);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "no_px4");
+    CHECK_FALSE(results.height->agl.has_value());
+}
+
+// 等待中的幀不會被新的幀取代（§5 第 2 步）：姿態每 10 ms 一筆、固定晚 90 ms 到，位置準時，深度 30 ms 一幀。
+// 新的幀一直取代等待中的幀的話，每一幀都等不到 90 ms，永遠沒有高度
+TEST_CASE("interpolation: with attitude 90 ms late there are still results") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    int heights = 0;
+    // 開頭還沒有姿態時是 no_px4，從 500 ms 起算
+    const auto count = [&](const Results& results, std::int64_t t) {
+        if (results.height && t >= 500) {
+            CHECK(name(results.height->state) == "ok");
+            CHECK(results.height->agl.has_value());
+            ++heights;
+        }
+    };
+    for (std::int64_t t = 0; t <= 1000; t += 10) {
+        count(link.position(t, t), t);
+        if (t >= 90) {
+            count(link.attitude(t - 90, t), t);
+        }
+        if (t % 30 == 0) {
+            count(link.frame(t, t), t);
+        }
+        count(link.tick(t), t);
+    }
+    MESSAGE(heights << " heights from 500 to 1000 ms");
+    CHECK(heights >= 5);
+}
+
+// §7 用收到請求「之後」的幀：請求前收到、還在等內插的幀，之後才算出來也不算
+TEST_CASE("interpolation: a frame received before the check request does not count even if it is used after") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);
+    const std::uint32_t before = link.last_frame_id();
+    REQUIRE_FALSE(link.check(1060).drop_check.has_value());
+    REQUIRE(link.position(1100, 1070).height.has_value() == false);
+    REQUIRE(link.attitude(1100, 1070).height.has_value());  // 請求前的那一幀現在才算出來
+    std::optional<DropCheck> result;
+    for (std::int64_t t = 1100; t <= 2000 && !result; t += 100) {
+        link.px4(t + 100, t);
+        result = link.frame(t, t).drop_check;
+    }
+    REQUIRE(result.has_value());
+    CHECK(result->ok);
+    REQUIRE(result->frames.size() == 10);
+    CHECK(result->frames.front().frame_id == before + 1);
+    CHECK(result->frame_timestamp == 2000);
+}
+
+// §8.1：推薦用最新一幀，它還在等內插就等它的結果
+TEST_CASE("suggest waits: the newest frame waiting for PX4 is used once it can be") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);
+    CHECK_FALSE(link.suggest(1060).drop_suggestion.has_value());
+    CHECK_FALSE(link.position(1100, 1070).drop_suggestion.has_value());
+    const Results results = link.attitude(1100, 1070);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1050);
+}
+
+// §8.1：最新一幀內插不到就等下一個能用的幀，不會退回用更舊的幀
+TEST_CASE("suggest waits: when the newest frame cannot be interpolated, the next usable frame is used") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1150, 1050);
+    REQUIRE(name(link.tick(1150).height->state) == "no_px4");
+    CHECK_FALSE(link.suggest(1160).drop_suggestion.has_value());  // 1000 ms 那一幀能用，但比較舊
+    CHECK_FALSE(link.attitude(1200, 1170).drop_suggestion.has_value());
+    CHECK_FALSE(link.position(1200, 1170).drop_suggestion.has_value());
+    const Results results = link.frame(1200, 1180);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1200);
+}
+
+// 一直沒有能用的幀：最後一個能用的幀之後超過 500 ms 回 no_px4，frame_timestamp 是最後收到的幀
+TEST_CASE("suggest waits: no usable frame for 500 ms is no_px4") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    for (std::int64_t t = 1050; t <= 1500; t += 50) {
+        link.px4(t, t);
+        link.frame(t + 5000, t);  // 比 PX4 快 5 秒，等不到後一筆
+        if (t == 1050) {
+            CHECK_FALSE(link.suggest(t).drop_suggestion.has_value());
+        }
+    }
+    CHECK_FALSE(link.tick(1500).drop_suggestion.has_value());
+    const Results results = link.tick(1501);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK_FALSE(results.drop_suggestion->ok);
+    CHECK(name(results.drop_suggestion->reason) == "no_px4");
+    CHECK(results.drop_suggestion->frame_timestamp == 6500);
+}
+
+// §5 的表：收幀途中有一幀內插不到，確認在那個事件回 no_px4，counts 是已收的幀
+TEST_CASE("interpolation: a check answers no_px4 as soon as a frame cannot be interpolated") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    REQUIRE_FALSE(link.check(1000).drop_check.has_value());
+    link.run(1100, 1300);
+    link.frame(1450, 1350);  // PX4 只到 1300 ms，等 100 ms 後差 150 ms
+    CHECK_FALSE(link.tick(1449).drop_check.has_value());
+    const Results results = link.tick(1450);
+    REQUIRE(results.drop_check.has_value());
+    CHECK(name(results.drop_check->reason) == "no_px4");
+    CHECK(results.drop_check->frames.size() == 3);
+    CHECK(results.drop_check->counts.empty());
+}
+
+// 比緩衝還早的幀丟掉，不算進確認的 10 幀，也不會馬上變成 no_px4
+TEST_CASE("interpolation: a frame older than the PX4 buffer is dropped and the check goes on") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    REQUIRE_FALSE(link.check(1000).drop_check.has_value());
+    link.run(1100, 1500);
+    CHECK_FALSE(link.frame(100, 1510).height.has_value());  // PX4 只留 500 ms 以後的
+    std::optional<DropCheck> result;
+    for (std::int64_t t = 1600; t <= 2100 && !result; t += 100) {
+        link.px4(t, t);
+        result = link.frame(t, t).drop_check;
+    }
+    REQUIRE(result.has_value());
+    CHECK(result->ok);
+    CHECK(result->frames.size() == 10);
+    CHECK(result->frame_timestamp == 2000);
+}
+
+// 推薦還在等能用的幀時又按一次：只回新的那一個
+TEST_CASE("suggest waits: a second request while one waits replaces it") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);
+    REQUIRE_FALSE(link.suggest(1060).drop_suggestion.has_value());
+    const std::uint32_t first = link.last_request_id();
+    REQUIRE_FALSE(link.suggest(1065).drop_suggestion.has_value());
+    REQUIRE(link.last_request_id() == first + 1);
+    link.position(1100, 1070);
+    const Results results = link.attitude(1100, 1070);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->request_id == first + 1);
+    CHECK_FALSE(link.tick(1080).drop_suggestion.has_value());
+}
+
+// 等待中的幀後面只留最新的一幀，等待中的幀處理完就接著處理它
+TEST_CASE("interpolation: the newest frame behind the waiting one is used right after it") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);
+    link.frame(1080, 1080);
+    link.frame(1090, 1090);  // 取代 1080 ms 那一幀
+    link.position(1100, 1095);
+    const Results results = link.attitude(1100, 1095);
+    REQUIRE(results.height.has_value());
+    CHECK(results.height->agl.has_value());
+    // 1090 ms 那一幀就是最新一幀，推薦馬上用它
+    const Results suggestion = link.suggest(1096);
+    REQUIRE(suggestion.drop_suggestion.has_value());
+    CHECK(suggestion.drop_suggestion->ok);
+    CHECK(suggestion.drop_suggestion->frame_timestamp == 1090);
+}
+
+// 一幀內插不到之後，下一幀在 tick 時（等滿 100 ms、直接用最後一筆）能用了：那個 tick 就回高度
+TEST_CASE("interpolation: after a frame that cannot be interpolated, the next usable one has a height again") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1150, 1050);
+    REQUIRE(name(link.tick(1150).height->state) == "no_px4");
+    link.px4(1200, 1160);
+    link.frame(1250, 1170);
+    const Results results = link.tick(1270);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "ok");
+    CHECK(results.height->agl.has_value());
+    CHECK_FALSE(link.tick(1280).height.has_value());
 }

@@ -127,54 +127,86 @@ struct Results {
 };
 
 // 判斷核心：餵事件，拿結果。不開執行緒、不讀時鐘、不碰網路，也不保證可以多執行緒同時呼叫。
-// 每個事件先檢查收幀中的確認：資料過期（深度幀、姿態或位置最後收到超過 timing.data_max_age_ms）就回
-// no_depth／no_px4，期限（drop_check.max_wait_ms，從收到請求的 now 算起）到了就回 no_depth（§5、§7）
+// 深度幀要等姿態、位置夾得住它才算（§5 第 2 步）：後一筆還沒到就等，等待中的幀算出來時，結果放在那個事件
+// （姿態、位置、tick、…）的回傳裡。每個事件都檢查收幀中的確認：資料過期（§5）就回 no_depth／no_px4，
+// 期限（drop_check.max_wait_ms，從收到請求的 now 算起）到了就回 no_depth（§7）
 class DecisionCore {
 public:
     explicit DecisionCore(const Config& config);
 
     Results on_attitude(const Attitude& attitude, Now now);
     Results on_position(const Position& position, Now now);
+    // 姿態、位置還夾不住這一幀時最多等 timing.interpolation_max_ms；等待中的幀不會被取代，
+    // 它後面只留最新的一幀。資料過期或內插不到時高度是空的。
     // 尺寸跟 config.camera.depth 不同、或 depth_mm 的長度不是 width × height 時丟 std::invalid_argument
     Results on_depth(const DepthFrame& frame, Now now);
-    // 投放前確認：用之後收到的 drop_check.frames 個不同 frame_id 的幀檢查正下方（§7）。
+    // 投放前確認：用之後收到的 drop_check.frames 個不同 frame_id 的幀檢查正下方（§7）。丟掉的幀不算。
     // 收幀途中只有更大的 request_id 會取代等待中的確認；比它小或相同（重送）的不理。
     // 已算完的請求重送會重新確認：去重和結果快取由呼叫端（M2）負責。
-    // 判 slope、hole、rough 時把 Z 中心的世界座標加入排除清單（§7、§8.8）。資料過期時馬上回 no_depth／no_px4
+    // 判 slope、hole、rough 時把 Z 中心的世界座標加入排除清單（§7、§8.8）。
+    // 資料過期、或有一幀內插不到時馬上回 no_depth／no_px4（§5 的表）
     Results on_check_request(const CheckRequest& request, Now now);
     // 推薦投放點：用最新一幀找最近、而且周圍也合格、不在排除清單裡的位置（§8）。
+    // 最新一幀還在等內插、或不能用時，等之後第一個能用的幀（不退回更舊的幀），結果在之後的事件回；
+    // 超過 timing.data_max_age_ms 沒有能用的幀就回 no_px4。等待中又收到推薦請求時只回新的那一個。
     // exclude_last 先排除上一次推薦的點再做前置檢查；重送同一個 request_id 也會再排除，去重由呼叫端（M2）負責
     Results on_suggest_request(const SuggestRequest& request, Now now);
-    // 時間前進。資料狀態不是 ok 時回傳空的高度
+    // 時間前進。資料狀態不是 ok 時回傳空的高度（§9.2 heartbeat 的 state 同這個）
     Results on_tick(Now now);
 
 private:
+    // 收到的深度幀和收到時的本機時間
+    struct ArrivedFrame {
+        DepthFrame frame;
+        Now arrived;
+        std::uint64_t seq;  // 第幾個收到的幀，從 1 起
+    };
     // §5 第 3～7 步：把一幀放進細格。half 有值時只建正下方每邊 2·half 格，沒有值時涵蓋整幀的落點，
     // 但不超過水平 2·far_m
     terrain::Grid project(const DepthFrame& frame, const Attitude& attitude, std::optional<int> half) const;
-    DropSuggestion suggest(const SuggestRequest& request, Now now) const;
-    // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）
+    DropSuggestion suggest(const SuggestRequest& request) const;
+    // 等待中的推薦有結果了就回傳
+    std::optional<DropSuggestion> settle_suggestion(Now now);
+    // 每個事件的最後：處理等待內插的幀，再看確認和推薦有沒有結果
+    void finish(Now now, Results& results);
+    // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）。最近處理完的幀內插不到也是 no_px4
     DataState state(Now now) const;
+    // 只看資料年齡：深度幀、姿態、位置最後收到，或連續沒有能用的幀，超過 timing.data_max_age_ms 就過期
+    DataState data_age(Now now) const;
+    // 沒收過，或最後收到超過 timing.data_max_age_ms
+    bool stale(const std::optional<Now>& at, Now now) const;
     // 收幀中的確認遇到資料過期（§5）或期限到了（§7）就回報
     std::optional<DropCheck> settle_check(Now now);
+    // §5 第 2 步：處理等待內插的幀，能用就算高度、收進確認
+    void advance(Now now, Results& results);
+    // 處理等待中的那一幀（能用、丟掉或內插不到）；還要等時回 false
+    bool resolve(Now now, Results& results);
     // 一幀的 agl（量不到是空的），姿態、速度都是內插到幀時間的值
     std::optional<CheckReason> check_frame(const terrain::Grid& grid, std::optional<double> agl,
                                            const Attitude& attitude, const Position& position) const;
     bool sees_zone_and_ring(double agl, const Attitude& attitude) const;
-    std::optional<DropCheck> collect(const DepthFrame& frame, std::optional<CheckReason> reason);
+    std::optional<DropCheck> collect(const ArrivedFrame& arrived, std::optional<CheckReason> reason);
 
     // 收幀中的確認
     struct PendingCheck {
         std::uint32_t request_id;
         Now deadline;
+        std::uint64_t after;  // 只收 seq 比它大的幀：請求之後才收到的
         std::vector<FrameCheck> frames;
     };
 
-    // 最新一幀，連同內插到幀時間的姿態和位置。最新一幀不能用時是空的
+    // 最近能用的幀，連同內插到幀時間的姿態和位置
     struct UsableFrame {
         DepthFrame frame;
         Attitude attitude;
         Position position;
+        std::uint64_t seq;
+    };
+
+    // 等待能用的幀的推薦
+    struct PendingSuggestion {
+        SuggestRequest request;
+        std::uint64_t from;  // 用 seq 不小於它的幀：請求時最新的那一幀或之後的
     };
 
     // 水平的世界座標
@@ -202,11 +234,17 @@ private:
     std::optional<Now> depth_at_;  // 最後收到深度幀、姿態、位置的本機時間
     std::optional<Now> attitude_at_;
     std::optional<Now> position_at_;
+    std::optional<Now> usable_at_;  // 最後一個能用的幀收到的本機時間；還沒有的話是第一幀
     std::optional<std::uint64_t> last_frame_timestamp_;  // 最後收到的深度幀的 sim time
     std::vector<Attitude> attitudes_;  // 依 time_boot_ms 排好，留最近 px4_buffer_ms
     std::vector<Position> positions_;
     std::optional<PendingCheck> check_;
+    std::optional<ArrivedFrame> waiting_;  // 等待內插的幀
+    std::optional<ArrivedFrame> queued_;   // 等待中的幀後面最新的一幀
+    std::uint64_t frames_received_ = 0;  // 收過幾個深度幀，也是最新一幀的 seq
     std::optional<UsableFrame> latest_;
+    std::optional<PendingSuggestion> pending_suggestion_;
+    bool newest_failed_ = false;  // 最近處理完的幀內插不到（§5 的表：no_px4）
     std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的
     std::vector<Exclusion> excluded_;  // 排除清單（§8.8）
     std::optional<WorldPoint> last_suggested_;  // 最近一次 ok=true 的推薦點，被排除之後清掉

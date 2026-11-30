@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -13,8 +14,10 @@
 namespace dev_board::search {
 
 // §8.3：Z 的中心放在每個格點上，依 forward_cells、right_cells 由小到大。
-// Z＋外圈有 0 個點的格子的位置不列；depth_m 太遠的是 too_high，其他跑 evaluate
-std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config);
+// Z＋外圈有 0 個點的格子的位置不列；depth_m 太遠的是 too_high，excluded(forward_cells, right_cells)
+// 成立的是 excluded，其他跑 evaluate
+std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config,
+                               const std::function<bool(int, int)>& excluded);
 
 // §8.4：margin（周圍 rings 圈合格的鄰居數）最大的合格位置，再比離正下方的格數平方，
 // 都相同時取 places 裡排前面的。沒有合格的位置時是空的

@@ -78,9 +78,10 @@ struct DropCheck {
     std::vector<FrameCheck> frames;
 };
 
-// §9.2 `suggest_request` 的 payload。`exclude_last` 在 07 加
+// §9.2 `suggest_request` 的 payload
 struct SuggestRequest {
     std::uint32_t request_id;
+    bool exclude_last = false;  // 「換一個」：先排除上一次推薦的點（§8.8）
 };
 
 // §8.6 推薦找不到的原因，依 §9.2 的順序
@@ -137,9 +138,11 @@ public:
     Results on_depth(const DepthFrame& frame, Now now);
     // 投放前確認：用之後收到的 drop_check.frames 個不同 frame_id 的幀檢查正下方（§7）。
     // 收幀途中只有更大的 request_id 會取代等待中的確認；比它小或相同（重送）的不理。
-    // 已算完的請求重送會重新確認：去重和結果快取由呼叫端（M2）負責
+    // 已算完的請求重送會重新確認：去重和結果快取由呼叫端（M2）負責。
+    // 判 slope、hole、rough 時把 Z 中心的世界座標加入排除清單（§7、§8.8）
     Results on_check_request(const CheckRequest& request, Now now);
-    // 推薦投放點：用最新一幀找最近、而且周圍也合格的位置（§8）
+    // 推薦投放點：用最新一幀找最近、而且周圍也合格、不在排除清單裡的位置（§8）。
+    // exclude_last 先排除上一次推薦的點再做前置檢查；重送同一個 request_id 也會再排除，去重由呼叫端（M2）負責
     Results on_suggest_request(const SuggestRequest& request, Now now);
     // 時間前進。資料狀態不是 ok 時回傳空的高度
     Results on_tick(Now now);
@@ -172,6 +175,25 @@ private:
         Position position;
     };
 
+    // 水平的世界座標
+    struct WorldPoint {
+        double north_m;
+        double east_m;
+    };
+
+    // 排除清單的一筆：加入時的 sim time 過了 suggest.exclude_expire_ms 就移除
+    struct Exclusion {
+        WorldPoint point;
+        std::uint64_t added_ms;
+    };
+
+    // 機身中心在 position、機頭朝 yaw 時，水平位移 (forward, right) 的世界座標（§8.8）
+    static WorldPoint to_world(const Position& position, double yaw, double forward_m, double right_m);
+    // 記下收到的 sim time
+    void see_sim_time(std::uint64_t time_ms);
+    // 移除排除清單裡到期的
+    void forget_expired_exclusions();
+
     Config config_;
     std::vector<double> ray_x_;  // 反投影查表 (u + 0.5 − cx) / fx
     std::vector<double> ray_y_;  // (v + 0.5 − cy) / fy
@@ -181,6 +203,9 @@ private:
     std::vector<Position> positions_;
     std::optional<PendingCheck> check_;
     std::optional<UsableFrame> latest_;
+    std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的
+    std::vector<Exclusion> excluded_;  // 排除清單（§8.8）
+    std::optional<WorldPoint> last_suggested_;  // 最近一次 ok=true 的推薦點，被排除之後清掉
 };
 
 }  // namespace dev_board

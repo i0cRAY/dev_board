@@ -77,4 +77,9 @@ std::optional<double> zone_depth(const Grid& grid, int zone_cells, Zone zone = {
 // Z 和它的外圈，回傳空的代表合格（§6.2）；0 個點的格子算 UNKNOWN（§7）
 std::optional<CheckReason> evaluate(const Grid& grid, const Config& config, Zone zone = {0, 0});
 
+// 地面本身的原因：hole、rough、slope。推薦把它們算成 terrain（§8.6），drop_check 判到時加入排除清單（§7）
+inline bool is_terrain(CheckReason reason) {
+    return reason == CheckReason::hole || reason == CheckReason::rough || reason == CheckReason::slope;
+}
+
 }  // namespace dev_board::terrain

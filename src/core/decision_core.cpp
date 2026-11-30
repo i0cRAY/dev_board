@@ -304,9 +304,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     if (check_) {
         check = collect(frame, check_frame(grid, height, at_frame, position_at_frame));
         // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
-        if (check && check->reason &&
-            (*check->reason == CheckReason::slope || *check->reason == CheckReason::hole ||
-             *check->reason == CheckReason::rough)) {
+        if (check && check->reason && terrain::is_terrain(*check->reason)) {
             excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
         }
     }

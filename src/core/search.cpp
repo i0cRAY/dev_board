@@ -42,8 +42,7 @@ std::vector<PlaceCheck> places(const terrain::Grid& grid, const Config& config,
             } else if (excluded(cx, cy)) {
                 place.reason = SuggestReason::excluded;
             } else if (const std::optional<CheckReason> reason = terrain::evaluate(grid, config, {cx, cy})) {
-                place.reason = *reason == CheckReason::invalid_depth ? SuggestReason::invalid_depth
-                                                                     : SuggestReason::terrain;
+                place.reason = terrain::is_terrain(*reason) ? SuggestReason::terrain : SuggestReason::invalid_depth;
             }
             result.push_back(place);
         }

@@ -68,9 +68,10 @@ public:
         return *results.drop_suggestion;
     }
 
-    // 從 sim time t 起按「確認」，每 100 ms 送一幀，收滿 drop_check.frames 幀
+    // sim time t − 100 送一幀，t 時按「確認」，從 t 起每 100 ms 送一幀，收滿 drop_check.frames 幀
     DropCheck check(const Scene& scene, const Pose& pose, std::uint32_t t, double vx = 0.0, double vy = 0.0,
                     const synthetic::Options& options = {}) {
+        look(scene, pose, t - 100, vx, vy, options);
         core_.on_check_request({++request_id_}, at(t));
         for (int i = 0; i < config_.drop_check.frames; ++i) {
             const Results results = look(scene, pose, t + 100u * static_cast<std::uint32_t>(i), vx, vy, options);
@@ -248,6 +249,7 @@ std::string name(const std::optional<CheckReason>& reason) {
         case CheckReason::tilted: return "tilted";
         case CheckReason::moving: return "moving";
         case CheckReason::no_depth: return "no_depth";
+        case CheckReason::no_px4: return "no_px4";
     }
     return "?";
 }

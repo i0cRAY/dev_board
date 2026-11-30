@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -61,6 +62,7 @@ std::string name(const std::optional<CheckReason>& reason) {
         case CheckReason::tilted: return "tilted";
         case CheckReason::moving: return "moving";
         case CheckReason::no_depth: return "no_depth";
+        case CheckReason::no_px4: return "no_px4";
     }
     return "?";
 }
@@ -70,8 +72,8 @@ DepthFrame frame_of(const Config& config, std::uint32_t frame_id, const std::vec
     return {frame_id, timestamp_ms, config.camera.depth.width, config.camera.depth.height, depth};
 }
 
-// 按「確認」後依序送 depths 的每一張（frame_id 1、2、…，sim time 100、200、… ms），回傳最後一幀產生的結果。
-// 前面的幀不能有結果。vx、vy 是 PX4 的水平速度（北、東）
+// 先送一幀（frame_id 0，sim time 0），按「確認」後依序送 depths 的每一張（frame_id 1、2、…，
+// sim time 100、200、… ms），回傳最後一幀產生的結果。前面的幀不能有結果。vx、vy 是 PX4 的水平速度（北、東）
 std::optional<DropCheck> drop_check(const Config& config, const Pose& pose,
                                     const std::vector<std::vector<std::uint16_t>>& depths, double vx = 0.0,
                                     double vy = 0.0) {
@@ -80,6 +82,7 @@ std::optional<DropCheck> drop_check(const Config& config, const Pose& pose,
         core.on_attitude({t, pose.roll, pose.pitch, pose.yaw}, at(0));
         core.on_position({t, pose.north_m, pose.east_m, pose.down_m, vx, vy}, at(0));
     }
+    core.on_depth(frame_of(config, 0, depths.front()), at(0));
     core.on_check_request({7}, at(0));
     std::optional<DropCheck> result;
     for (std::size_t i = 0; i < depths.size(); ++i) {
@@ -227,6 +230,7 @@ TEST_CASE("drop check: a position whose speed is not finite is ignored") {
     core.on_position({0, 0.0, 0.0, pose.down_m, 1.0, 0.0}, at(0));
     core.on_position({1000, 0.0, 0.0, pose.down_m, 1.0, 0.0}, at(0));
     core.on_position(bad, at(0));
+    core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({3}, at(0));
     std::optional<DropCheck> result;
     for (std::uint32_t id = 1; id <= 10; ++id) {
@@ -249,6 +253,7 @@ TEST_CASE("drop check: the speed of each frame is interpolated to the frame time
     core.on_attitude({1000, 0.0, 0.0, 0.0}, at(0));
     core.on_position({0, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
     core.on_position({1000, 0.0, 0.0, pose.down_m, vx, vy}, at(0));
+    core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({3}, at(0));
     std::optional<DropCheck> result;
     for (std::uint32_t id = 1; id <= 10; ++id) {
@@ -617,6 +622,7 @@ TEST_CASE("drop check: a second request while frames are being collected") {
     DecisionCore core(config);
     core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
     core.on_position({0, 0.0, 0.0, -3.0, 0.0, 0.0}, at(0));
+    core.on_depth(frame_of(config, 0, flat), at(0));
     std::uint32_t id = 0;
     // 送 count 幀，回傳有結果的那些
     const auto send = [&](int count) {
@@ -680,6 +686,9 @@ TEST_CASE("drop check: not enough frames within 1.5 s is no_depth") {
     pit.pits.push_back(centre_pit(0.5));
     const std::vector<std::uint16_t> hole = synthetic::synthesize_depth(pit, config.camera, pose);
     DecisionCore core(config);
+    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
+    core.on_position({0, 0.0, 0.0, pose.down_m, 0.0, 0.0}, at(0));
+    core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({4}, at(0));
     for (std::uint32_t id = 1; id <= 7; ++id) {
         const Now now = at(200 * static_cast<int>(id));
@@ -700,55 +709,46 @@ TEST_CASE("drop check: not enough frames within 1.5 s is no_depth") {
     CHECK(result->frames.size() == 7);
 }
 
-// §9.2：從沒收過深度幀時 frame_timestamp 是空的
-TEST_CASE("drop check: no depth frame at all is no_depth without a frame_timestamp") {
+// §5、§9.2：從沒收過深度幀時馬上回 no_depth，frame_timestamp 是空的
+TEST_CASE("drop check: no depth frame at all is no_depth at once, without a frame_timestamp") {
     const Config config = load_config(kConfigPath);
     DecisionCore core(config);
-    core.on_check_request({1}, at(0));
-    const std::optional<DropCheck> result = core.on_tick(at(1500)).drop_check;
+    const std::optional<DropCheck> result = core.on_check_request({1}, at(0)).drop_check;
     REQUIRE(result.has_value());
+    CHECK(result->request_id == 1);
     CHECK(name(result->reason) == "no_depth");
     CHECK_FALSE(result->frame_timestamp.has_value());
     CHECK(result->counts.empty());
     CHECK(result->frames.empty());
 }
 
-// 還沒收過 PX4 時深度幀不能用，期限到了一樣回 no_depth
-TEST_CASE("drop check: a frame without PX4 data still answers no_depth once 1.5 s have passed") {
-    const Config config = load_config(kConfigPath);
-    DecisionCore core(config);
-    core.on_check_request({1}, at(0));
-    const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, hover(3.0));
-    const Results results =
-        core.on_depth(frame_of(config, 1, flat, 100), at(1500));
-    REQUIRE(results.drop_check.has_value());
-    CHECK(name(results.drop_check->reason) == "no_depth");
-}
-
-// 1.5 秒的期限每個事件都檢查：請求後 100～900 ms 收到 9 幀，1.5 秒時的第一個事件就回 no_depth
+// 1.5 秒的期限每個事件都檢查：請求後 100～900 ms 收到 9 幀，之後只重送第 9 幀（同一個 frame_id 不再算），
+// 資料一直沒過期，1.5 秒時的第一個事件就回 no_depth
 TEST_CASE("drop check: every event answers no_depth once 1.5 s have passed") {
     const Config config = load_config(kConfigPath);
     const std::vector<std::uint16_t> flat = synthetic::synthesize_depth({}, config.camera, hover(3.0));
     DecisionCore core(config);
+    core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
+    core.on_position({0, 0.0, 0.0, -3.0, 0.0, 0.0}, at(0));
+    core.on_depth(frame_of(config, 0, flat), at(0));
     core.on_check_request({6}, at(0));
-    for (std::uint32_t id = 1; id <= 9; ++id) {
-        const Now now = at(100 * static_cast<int>(id));
-        core.on_attitude({100 * id, 0.0, 0.0, 0.0}, now);
-        core.on_position({100 * id, 0.0, 0.0, -3.0, 0.0, 0.0}, now);
-        REQUIRE_FALSE(core.on_depth(frame_of(config, id, flat, 100u * id), now).drop_check.has_value());
+    for (std::uint32_t t = 100; t <= 1400; t += 100) {
+        const Now now = at(static_cast<int>(t));
+        core.on_attitude({t, 0.0, 0.0, 0.0}, now);
+        core.on_position({t, 0.0, 0.0, -3.0, 0.0, 0.0}, now);
+        const std::uint32_t id = std::min(t / 100, 9u);
+        REQUIRE_FALSE(core.on_depth(frame_of(config, id, flat, t), now).drop_check.has_value());
     }
     Results results;
     SUBCASE("a 10th frame that arrives at 1.5 s does not count") {
-        core.on_attitude({1000, 0.0, 0.0, 0.0}, at(1000));
-        core.on_position({1000, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1000));
-        results = core.on_depth(frame_of(config, 10, flat, 1000), at(1500));
+        results = core.on_depth(frame_of(config, 10, flat, 1400), at(1500));
     }
-    SUBCASE("attitude") { results = core.on_attitude({1000, 0.0, 0.0, 0.0}, at(1500)); }
-    SUBCASE("an attitude that is not accepted") { results = core.on_attitude({1000, 1e9, 0.0, 0.0}, at(1500)); }
+    SUBCASE("attitude") { results = core.on_attitude({1500, 0.0, 0.0, 0.0}, at(1500)); }
+    SUBCASE("an attitude that is not accepted") { results = core.on_attitude({1500, 1e9, 0.0, 0.0}, at(1500)); }
     SUBCASE("a frame whose time cannot be interpolated") {
         results = core.on_depth(frame_of(config, 10, flat, 5000), at(1500));
     }
-    SUBCASE("position") { results = core.on_position({1000, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1500)); }
+    SUBCASE("position") { results = core.on_position({1500, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1500)); }
     SUBCASE("a suggest request") {
         results = core.on_suggest_request({1}, at(1500));
         CHECK(results.drop_suggestion.has_value());
@@ -758,9 +758,9 @@ TEST_CASE("drop check: every event answers no_depth once 1.5 s have passed") {
         // 舊的已經到期，新的照常開始收幀
         std::optional<DropCheck> next;
         for (std::uint32_t id = 10; id <= 19; ++id) {
-            core.on_attitude({100 * id, 0.0, 0.0, 0.0}, at(1500));
-            core.on_position({100 * id, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1500));
-            next = core.on_depth(frame_of(config, id, flat, 100u * id), at(1500)).drop_check;
+            core.on_attitude({1400 + 10 * id, 0.0, 0.0, 0.0}, at(1500));
+            core.on_position({1400 + 10 * id, 0.0, 0.0, -3.0, 0.0, 0.0}, at(1500));
+            next = core.on_depth(frame_of(config, id, flat, 1400 + 10 * id), at(1500)).drop_check;
         }
         REQUIRE(next.has_value());
         CHECK(next->request_id == 2);
@@ -858,6 +858,9 @@ TEST_CASE("drop check: flight state reasons are merged with the same rule") {
     // 第 k 幀（sim time k·100 ms）之前送剛好在那個時間的姿態和位置
     const auto check = [&](std::initializer_list<std::pair<int, Frame>> runs) {
         DecisionCore core(config);
+        core.on_attitude({0, 0.0, 0.0, 0.0}, at(0));
+        core.on_position({0, 0.0, 0.0, -3.0, 0.0, 0.0}, at(0));
+        core.on_depth(frame_of(config, 0, flat), at(0));
         core.on_check_request({5}, at(0));
         std::optional<DropCheck> result;
         std::uint32_t id = 0;

@@ -231,7 +231,7 @@ DecisionCore::DecisionCore(const Config& config) : config_(config) {
 }
 
 Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
-    const Results expired = with_check(expire(now));
+    const Results expired = with_check(settle_check(now));
     // 任一個角度超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
     // 很大的有限值內插時也會溢位
     if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle) ||
@@ -239,12 +239,13 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
         return expired;
     }
     remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
+    attitude_at_ = now;
     see_sim_time(attitude.time_boot_ms);
     return expired;
 }
 
 Results DecisionCore::on_position(const Position& position, Now now) {
-    const Results expired = with_check(expire(now));
+    const Results expired = with_check(settle_check(now));
     // 任一個值不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格；
     // 推薦點的世界座標也會是 NaN
     if (!std::isfinite(position.north_m) || !std::isfinite(position.east_m) || !std::isfinite(position.down_m) ||
@@ -252,6 +253,7 @@ Results DecisionCore::on_position(const Position& position, Now now) {
         return expired;
     }
     remember(positions_, position, config_.timing.px4_buffer_ms);
+    position_at_ = now;
     see_sim_time(position.time_boot_ms);
     return expired;
 }
@@ -265,11 +267,11 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
         throw std::invalid_argument("DecisionCore::on_depth: depth_mm is not width x height");
     }
     // 期限到了這一幀就不算進確認：先回 no_depth
-    std::optional<DropCheck> check = expire(now);
-    depth_seen_ = true;
+    std::optional<DropCheck> check = settle_check(now);
+    depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
     see_sim_time(frame.timestamp_ms);
-    const DataState now_state = state();
+    const DataState now_state = state(now);
     latest_.reset();
     if (now_state != DataState::ok) {
         return with_height({std::nullopt, now_state}, check);
@@ -312,24 +314,28 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
 }
 
 Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
-    const Results expired = with_check(expire(now));
+    const Results expired = with_check(settle_check(now));
     // 只跟等待中的確認比：比它小或相同（重送）的不取代它（05 的決定 O1）
     if (check_ && request.request_id <= check_->request_id) {
         return expired;
     }
     check_ = PendingCheck{request.request_id, now + std::chrono::milliseconds(config_.drop_check.max_wait_ms), {}};
+    // §5：資料過期時馬上回
+    if (std::optional<DropCheck> stale = settle_check(now)) {
+        return with_check(stale);
+    }
     return expired;
 }
 
 Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now) {
-    Results results = with_check(expire(now));
+    Results results = with_check(settle_check(now));
     // §8.8：先排除上一次推薦的點，再做前置檢查
     if (request.exclude_last && last_suggested_) {
         excluded_.push_back({*last_suggested_, *sim_time_ms_});
         last_suggested_.reset();
     }
     forget_expired_exclusions();
-    results.drop_suggestion = suggest(request);
+    results.drop_suggestion = suggest(request, now);
     if (results.drop_suggestion->ok) {
         last_suggested_ = WorldPoint{results.drop_suggestion->point->north_m, results.drop_suggestion->point->east_m};
     }
@@ -362,7 +368,7 @@ DecisionCore::WorldPoint DecisionCore::to_world(const Position& position, double
 }
 
 // §8.2～8.6
-DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
+DropSuggestion DecisionCore::suggest(const SuggestRequest& request, Now now) const {
     DropSuggestion result{request.request_id, last_frame_timestamp_, false, std::nullopt, std::nullopt, {}, {}};
     const auto fail = [&](SuggestReason reason) {
         result.reason = reason;
@@ -370,7 +376,7 @@ DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
         return result;
     };
     // §8.2 第 1 步。最新一幀內插不到時 §5 是先等它或下一個能用的幀，最多 500 ms（08），現在直接回 no_px4
-    const DataState now_state = state();
+    const DataState now_state = state(now);
     if (now_state == DataState::no_depth) {
         return fail(SuggestReason::no_depth);
     }
@@ -495,19 +501,33 @@ std::optional<DropCheck> DecisionCore::collect(const DepthFrame& frame, std::opt
     return result;
 }
 
-std::optional<DropCheck> DecisionCore::expire(Now now) {
-    if (!check_ || now < check_->deadline) {
+std::optional<DropCheck> DecisionCore::settle_check(Now now) {
+    if (!check_) {
         return std::nullopt;
     }
-    DropCheck result{check_->request_id, last_frame_timestamp_, false, CheckReason::no_depth,
-                     count_frame_reasons(check_->frames), check_->frames};
+    std::optional<CheckReason> reason;
+    switch (state(now)) {
+        case DataState::no_depth: reason = CheckReason::no_depth; break;
+        case DataState::no_px4: reason = CheckReason::no_px4; break;
+        case DataState::ok:
+            if (now >= check_->deadline) {
+                reason = CheckReason::no_depth;  // 期限到了還沒收滿（§7）
+            }
+            break;
+    }
+    if (!reason) {
+        return std::nullopt;
+    }
+    // counts 是已收的幀
+    DropCheck result{check_->request_id, last_frame_timestamp_, false, reason, count_frame_reasons(check_->frames),
+                     check_->frames};
     check_.reset();
     return result;
 }
 
 Results DecisionCore::on_tick(Now now) {
-    std::optional<DropCheck> expired = expire(now);
-    const DataState now_state = state();
+    std::optional<DropCheck> expired = settle_check(now);
+    const DataState now_state = state(now);
     if (now_state != DataState::ok) {
         return with_height({std::nullopt, now_state}, expired);
     }
@@ -515,11 +535,13 @@ Results DecisionCore::on_tick(Now now) {
 }
 
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）
-DataState DecisionCore::state() const {
-    if (!depth_seen_) {
+DataState DecisionCore::state(Now now) const {
+    const auto max_age = std::chrono::milliseconds(config_.timing.data_max_age_ms);
+    const auto stale = [&](const std::optional<Now>& at) { return !at || now - *at > max_age; };
+    if (stale(depth_at_)) {
         return DataState::no_depth;
     }
-    if (attitudes_.empty() || positions_.empty()) {
+    if (stale(attitude_at_) || stale(position_at_)) {
         return DataState::no_px4;
     }
     return DataState::ok;

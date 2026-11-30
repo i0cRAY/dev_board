@@ -59,8 +59,8 @@ struct CheckRequest {
 };
 
 // §7 drop_check 不合格的原因。hole～moving 是一幀的原因，依平手時的優先順序排；
-// no_depth 只會是整個確認的原因（1.5 秒內收不滿幀）
-enum class CheckReason { hole, rough, slope, invalid_depth, too_low, too_high, tilted, moving, no_depth };
+// no_depth、no_px4 只會是整個確認的原因（資料過期、1.5 秒內收不滿幀）
+enum class CheckReason { hole, rough, slope, invalid_depth, too_low, too_high, tilted, moving, no_depth, no_px4 };
 
 // 一幀的判斷（診斷資料，不進 JSON）
 struct FrameCheck {
@@ -127,7 +127,8 @@ struct Results {
 };
 
 // 判斷核心：餵事件，拿結果。不開執行緒、不讀時鐘、不碰網路，也不保證可以多執行緒同時呼叫。
-// 每個事件先檢查確認的期限（drop_check.max_wait_ms，從收到請求的 now 算起），到了就在這個事件的結果回 no_depth
+// 每個事件先檢查收幀中的確認：資料過期（深度幀、姿態或位置最後收到超過 timing.data_max_age_ms）就回
+// no_depth／no_px4，期限（drop_check.max_wait_ms，從收到請求的 now 算起）到了就回 no_depth（§5、§7）
 class DecisionCore {
 public:
     explicit DecisionCore(const Config& config);
@@ -139,7 +140,7 @@ public:
     // 投放前確認：用之後收到的 drop_check.frames 個不同 frame_id 的幀檢查正下方（§7）。
     // 收幀途中只有更大的 request_id 會取代等待中的確認；比它小或相同（重送）的不理。
     // 已算完的請求重送會重新確認：去重和結果快取由呼叫端（M2）負責。
-    // 判 slope、hole、rough 時把 Z 中心的世界座標加入排除清單（§7、§8.8）
+    // 判 slope、hole、rough 時把 Z 中心的世界座標加入排除清單（§7、§8.8）。資料過期時馬上回 no_depth／no_px4
     Results on_check_request(const CheckRequest& request, Now now);
     // 推薦投放點：用最新一幀找最近、而且周圍也合格、不在排除清單裡的位置（§8）。
     // exclude_last 先排除上一次推薦的點再做前置檢查；重送同一個 request_id 也會再排除，去重由呼叫端（M2）負責
@@ -151,15 +152,16 @@ private:
     // §5 第 3～7 步：把一幀放進細格。half 有值時只建正下方每邊 2·half 格，沒有值時涵蓋整幀的落點，
     // 但不超過水平 2·far_m
     terrain::Grid project(const DepthFrame& frame, const Attitude& attitude, std::optional<int> half) const;
-    DropSuggestion suggest(const SuggestRequest& request) const;
-    DataState state() const;
+    DropSuggestion suggest(const SuggestRequest& request, Now now) const;
+    // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）
+    DataState state(Now now) const;
+    // 收幀中的確認遇到資料過期（§5）或期限到了（§7）就回報
+    std::optional<DropCheck> settle_check(Now now);
     // 一幀的 agl（量不到是空的），姿態、速度都是內插到幀時間的值
     std::optional<CheckReason> check_frame(const terrain::Grid& grid, std::optional<double> agl,
                                            const Attitude& attitude, const Position& position) const;
     bool sees_zone_and_ring(double agl, const Attitude& attitude) const;
     std::optional<DropCheck> collect(const DepthFrame& frame, std::optional<CheckReason> reason);
-    // 確認等到期限還沒收滿：回 no_depth，counts 是已收的幀（§7）
-    std::optional<DropCheck> expire(Now now);
 
     // 收幀中的確認
     struct PendingCheck {
@@ -197,7 +199,9 @@ private:
     Config config_;
     std::vector<double> ray_x_;  // 反投影查表 (u + 0.5 − cx) / fx
     std::vector<double> ray_y_;  // (v + 0.5 − cy) / fy
-    bool depth_seen_ = false;
+    std::optional<Now> depth_at_;  // 最後收到深度幀、姿態、位置的本機時間
+    std::optional<Now> attitude_at_;
+    std::optional<Now> position_at_;
     std::optional<std::uint64_t> last_frame_timestamp_;  // 最後收到的深度幀的 sim time
     std::vector<Attitude> attitudes_;  // 依 time_boot_ms 排好，留最近 px4_buffer_ms
     std::vector<Position> positions_;

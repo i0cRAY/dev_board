@@ -12,9 +12,11 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 // 資料過期和等內插（dev_board_spec.md §5「資料過期」、第 2 步）
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 
 namespace {
@@ -22,57 +24,6 @@ namespace {
 constexpr const char* kConfigPath = "config/dev_board.json";
 
 Now at(std::int64_t ms) { return Now{} + std::chrono::milliseconds(ms); }
-
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
-
-std::string name(const std::optional<SuggestReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case SuggestReason::no_depth: return "no_depth";
-        case SuggestReason::no_px4: return "no_px4";
-        case SuggestReason::tilted: return "tilted";
-        case SuggestReason::too_low: return "too_low";
-        case SuggestReason::too_high: return "too_high";
-        case SuggestReason::invalid_depth: return "invalid_depth";
-        case SuggestReason::terrain: return "terrain";
-        case SuggestReason::excluded: return "excluded";
-    }
-    return "?";
-}
-
-std::string name(const std::optional<CheckReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-        case CheckReason::no_px4: return "no_px4";
-    }
-    return "?";
-}
-
-std::string name(DataState state) {
-    switch (state) {
-        case DataState::ok: return "ok";
-        case DataState::no_depth: return "no_depth";
-        case DataState::no_px4: return "no_px4";
-    }
-    return "?";
-}
 
 // 離平地 3 m 停著的飛機。PX4 的時間 = 深度的 sim time + px4_offset_ms；本機時鐘另外帶
 class Link {
@@ -345,7 +296,9 @@ TEST_CASE("stale: PX4 samples that cover the frame are not used once PX4 has gon
     for (std::int64_t t = 1100; t <= 2000; t += 100) {
         link.px4(t, 1000);
     }
-    CHECK(link.frame(1500, 1500).height->agl.has_value());
+    const Results last_usable = link.frame(1500, 1500);
+    REQUIRE(last_usable.height.has_value());
+    CHECK(last_usable.height->agl.has_value());
     const Results results = link.frame(1501, 1501);
     REQUIRE(results.height.has_value());
     CHECK(name(results.height->state) == "no_px4");
@@ -422,7 +375,9 @@ TEST_CASE("suggest waits: when the newest frame cannot be interpolated, the next
     Link link(config);
     link.run(0, 1000);
     link.frame(1150, 1050);
-    REQUIRE(name(link.tick(1150).height->state) == "no_px4");
+    const Results failed = link.tick(1150);
+    REQUIRE(failed.height.has_value());
+    REQUIRE(name(failed.height->state) == "no_px4");
     CHECK_FALSE(link.suggest(1160).drop_suggestion.has_value());  // 1000 ms 那一幀能用，但比較舊
     CHECK_FALSE(link.attitude(1200, 1170).drop_suggestion.has_value());
     CHECK_FALSE(link.position(1200, 1170).drop_suggestion.has_value());
@@ -533,7 +488,9 @@ TEST_CASE("interpolation: after a frame that cannot be interpolated, the next us
     Link link(config);
     link.run(0, 1000);
     link.frame(1150, 1050);
-    REQUIRE(name(link.tick(1150).height->state) == "no_px4");
+    const Results failed = link.tick(1150);
+    REQUIRE(failed.height.has_value());
+    REQUIRE(name(failed.height->state) == "no_px4");
     link.px4(1200, 1160);
     link.frame(1250, 1170);
     const Results results = link.tick(1270);

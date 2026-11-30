@@ -15,8 +15,10 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 using synthetic::Scene;
 
@@ -26,12 +28,6 @@ constexpr const char* kConfigPath = "config/dev_board.json";
 constexpr double kDegree = 3.14159265358979323846 / 180.0;
 
 Now at(int ms) { return Now{} + std::chrono::milliseconds(ms); }
-
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
 
 // 水平、t_cam = 0、離平地 height_m 時，像素中心落在 x0 ≤ x < x1、y0 ≤ y < y1（公尺，x 往前、y 往右）
 // 的降採樣像素。x(v) = −h·(v + 0.5 − cy)/fy，y(u) = h·(u + 0.5 − cx)/fx
@@ -47,25 +43,6 @@ synthetic::PixelRect pixels_over(const Config& config, double height_m, double x
 
 // 0.5 × 0.5 m 的坑對齊細格，在 Z 正中央的 2×2 格
 synthetic::Pit centre_pit(double depth_m) { return {{-0.25, 0.25, -0.25, 0.25}, depth_m}; }
-
-std::string name(const std::optional<CheckReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-        case CheckReason::no_px4: return "no_px4";
-    }
-    return "?";
-}
 
 DepthFrame frame_of(const Config& config, std::uint32_t frame_id, const std::vector<std::uint16_t>& depth,
                     std::uint64_t timestamp_ms = 0) {

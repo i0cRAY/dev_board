@@ -11,9 +11,11 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 // 排除清單和「換一個」（dev_board_spec.md §8.8）
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 using synthetic::Scene;
 
@@ -22,12 +24,6 @@ namespace {
 constexpr const char* kConfigPath = "config/dev_board.json";
 constexpr double kDegree = 3.14159265358979323846 / 180.0;
 constexpr std::uint32_t kFiveMinutesMs = 5 * 60 * 1000;
-
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
 
 // 一架飛機和它的判斷核心。sim time 和本機時鐘一起走：sim time t ms 的事件帶 now = t ms
 class Flight {
@@ -162,23 +158,6 @@ Pose tilted(double height_m) {
     return pose;
 }
 
-std::string name(const std::optional<SuggestReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case SuggestReason::no_depth: return "no_depth";
-        case SuggestReason::no_px4: return "no_px4";
-        case SuggestReason::tilted: return "tilted";
-        case SuggestReason::too_low: return "too_low";
-        case SuggestReason::too_high: return "too_high";
-        case SuggestReason::invalid_depth: return "invalid_depth";
-        case SuggestReason::terrain: return "terrain";
-        case SuggestReason::excluded: return "excluded";
-    }
-    return "?";
-}
-
 }  // namespace
 
 // Q8：「換一個」被拒絕也算排除，操作員已經說不要那一點
@@ -247,25 +226,6 @@ TEST_CASE("exclusion: the last suggested point is forgotten once it is excluded"
 }
 
 namespace {
-
-std::string name(const std::optional<CheckReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-        case CheckReason::no_px4: return "no_px4";
-    }
-    return "?";
-}
 
 // 推薦用的那一幀機身在 frame（north、east、yaw）時，Z 中心離 (north, east) 不到 2 m 的位置都是 excluded，
 // 其他都不是。離 2 m 不到 1 mm 的位置不看：浮點數可能落在任一邊

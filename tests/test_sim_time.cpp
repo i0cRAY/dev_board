@@ -10,57 +10,17 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 // sim time 倒退（dev_board_spec.md §5「sim time 倒退」）：例如 Gazebo 重置
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 using synthetic::Scene;
 
 namespace {
 
 constexpr const char* kConfigPath = "config/dev_board.json";
-
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
-
-std::string name(const std::optional<SuggestReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case SuggestReason::no_depth: return "no_depth";
-        case SuggestReason::no_px4: return "no_px4";
-        case SuggestReason::tilted: return "tilted";
-        case SuggestReason::too_low: return "too_low";
-        case SuggestReason::too_high: return "too_high";
-        case SuggestReason::invalid_depth: return "invalid_depth";
-        case SuggestReason::terrain: return "terrain";
-        case SuggestReason::excluded: return "excluded";
-    }
-    return "?";
-}
-
-std::string name(const std::optional<CheckReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-        case CheckReason::no_px4: return "no_px4";
-    }
-    return "?";
-}
 
 // 0.5 × 0.5 m、0.5 m 深的坑，在 3 m 高確認時判 hole
 Scene hole_ahead() {
@@ -277,6 +237,7 @@ TEST_CASE("sim time: going back drops the frames waiting for PX4") {
     REQUIRE_FALSE(flight.frame({}, hover(3.0), 5150).height.has_value());  // PX4 只到 5100 ms，等後一筆
     REQUIRE_FALSE(flight.frame({}, hover(3.0), 5160).height.has_value());  // 排在它後面
     const Results results = flight.look({}, hover(3.0), 1000);           // 先到的 PX4 900 ms 倒退
+    REQUIRE(results.height.has_value());
     CHECK(results.height->agl.has_value());
     CHECK_FALSE(results.drop_check.has_value());
     const Results later = flight.tick(150);

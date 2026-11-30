@@ -466,7 +466,11 @@ TEST_CASE("interpolation: a frame older than the PX4 buffer is dropped and the c
     link.run(0, 1000);
     REQUIRE_FALSE(link.check(1000).drop_check.has_value());
     link.run(1100, 1500);
-    CHECK_FALSE(link.frame(100, 1510).height.has_value());  // PX4 只留 500 ms 以後的
+    for (std::int64_t t = 1600; t <= 1800; t += 100) {
+        link.px4(t, 1505);  // PX4 跑在前面，緩衝只留 800 ms 以後的
+    }
+    // 比上一幀小不到 1 秒（不是 sim time 倒退），但比緩衝早
+    CHECK_FALSE(link.frame(750, 1510).height.has_value());
     std::optional<DropCheck> result;
     for (std::int64_t t = 1600; t <= 2100 && !result; t += 100) {
         link.px4(t, t);

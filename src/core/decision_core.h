@@ -129,7 +129,9 @@ struct Results {
 // 判斷核心：餵事件，拿結果。不開執行緒、不讀時鐘、不碰網路，也不保證可以多執行緒同時呼叫。
 // 深度幀要等姿態、位置夾得住它才算（§5 第 2 步）：後一筆還沒到就等，等待中的幀算出來時，結果放在那個事件
 // （姿態、位置、tick、…）的回傳裡。每個事件都檢查收幀中的確認：資料過期（§5）就回 no_depth／no_px4，
-// 期限（drop_check.max_wait_ms，從收到請求的 now 算起）到了就回 no_depth（§7）
+// 期限（drop_check.max_wait_ms，從收到請求的 now 算起）到了就回 no_depth（§7）。
+// 深度幀或 PX4（姿態、位置算同一個來源）的時間比同一來源的上一筆小 1 秒以上時是 sim time 倒退（§5）：
+// 清空 PX4 緩衝、排除清單、上一次推薦的點，丟掉等待中的幀、還沒用掉的最新一幀和確認已收的幀
 class DecisionCore {
 public:
     explicit DecisionCore(const Config& config);
@@ -223,6 +225,9 @@ private:
 
     // 機身中心在 position、機頭朝 yaw 時，水平位移 (forward, right) 的世界座標（§8.8）
     static WorldPoint to_world(const Position& position, double yaw, double forward_m, double right_m);
+    // 記下一個來源（深度幀或 PX4）收到的時間，比上一筆小 1 秒以上就 roll_back
+    void see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms);
+    void roll_back(std::int64_t time_ms);
     // 記下收到的 sim time
     void see_sim_time(std::uint64_t time_ms);
     // 移除排除清單裡到期的
@@ -245,6 +250,8 @@ private:
     std::optional<UsableFrame> latest_;
     std::optional<PendingSuggestion> pending_suggestion_;
     bool newest_failed_ = false;  // 最近處理完的幀內插不到（§5 的表：no_px4）
+    std::optional<std::int64_t> depth_time_;  // 上一個深度幀、PX4 訊息（姿態或位置）的時間
+    std::optional<std::int64_t> px4_time_;
     std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的
     std::vector<Exclusion> excluded_;  // 排除清單（§8.8）
     std::optional<WorldPoint> last_suggested_;  // 最近一次 ok=true 的推薦點，被排除之後清掉

@@ -19,6 +19,9 @@ using Vec3 = std::array<double, 3>;
 // 角度的上限多留一點：MAVLink 是 float，最接近 π 的 float 比 double 的 π 大約 9e-8
 constexpr double kMaxAngle = kPi + 1e-6;
 
+// 同一來源的時間比上一筆小這麼多以上就是 sim time 倒退（§5）
+constexpr std::int64_t kRollbackMs = 1000;
+
 // 依 sim time 排好的 PX4 緩衝，加入時丟掉比最新一筆早超過 keep_ms 的
 template <class Sample>
 void remember(std::vector<Sample>& buffer, const Sample& sample, int keep_ms) {
@@ -254,6 +257,7 @@ Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
     // 很大的有限值內插時也會溢位
     if (std::abs(attitude.roll) <= kMaxAngle && std::abs(attitude.pitch) <= kMaxAngle &&
         std::abs(attitude.yaw) <= kMaxAngle) {
+        see_source_time(px4_time_, attitude.time_boot_ms);
         remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
         attitude_at_ = now;
         see_sim_time(attitude.time_boot_ms);
@@ -268,6 +272,7 @@ Results DecisionCore::on_position(const Position& position, Now now) {
     // 推薦點的世界座標也會是 NaN
     if (std::isfinite(position.north_m) && std::isfinite(position.east_m) && std::isfinite(position.down_m) &&
         std::isfinite(position.vx_mps) && std::isfinite(position.vy_mps)) {
+        see_source_time(px4_time_, position.time_boot_ms);
         remember(positions_, position, config_.timing.px4_buffer_ms);
         position_at_ = now;
         see_sim_time(position.time_boot_ms);
@@ -286,6 +291,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     }
     // 期限到了這一幀就不算進確認：先回 no_depth
     Results results = with_check(settle_check(now));
+    see_source_time(depth_time_, static_cast<std::int64_t>(frame.timestamp_ms));
     depth_at_ = now;
     if (!usable_at_) {
         usable_at_ = now;  // 連續沒有能用的幀從第一幀算起
@@ -435,6 +441,31 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
     return result;
 }
 
+void DecisionCore::see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms) {
+    if (previous && time_ms <= *previous - kRollbackMs) {
+        roll_back(time_ms);
+    }
+    previous = time_ms;
+}
+
+// §5 sim time 倒退：世界座標的原點可能已經改變，丟掉舊時間軸的東西。確認的期限不變。
+// 另一個來源的上一筆也改成這個時間：它接著送來的新時間軸不會再觸發一次，把剛收到的又清掉
+void DecisionCore::roll_back(std::int64_t time_ms) {
+    attitudes_.clear();
+    positions_.clear();
+    excluded_.clear();
+    last_suggested_.reset();
+    waiting_.reset();
+    queued_.reset();
+    latest_.reset();
+    if (check_) {
+        check_->frames.clear();
+    }
+    sim_time_ms_.reset();
+    depth_time_ = time_ms;
+    px4_time_ = time_ms;
+}
+
 void DecisionCore::see_sim_time(std::uint64_t time_ms) {
     if (!sim_time_ms_ || time_ms > *sim_time_ms_) {
         sim_time_ms_ = time_ms;
@@ -448,7 +479,7 @@ void DecisionCore::forget_expired_exclusions() {
     const std::uint64_t now = *sim_time_ms_;
     const auto expire_ms = static_cast<std::uint64_t>(config_.suggest.exclude_expire_ms);
     excluded_.erase(std::remove_if(excluded_.begin(), excluded_.end(),
-                                   [&](const Exclusion& e) { return now - e.added_ms >= expire_ms; }),
+                                   [&](const Exclusion& e) { return e.added_ms + expire_ms <= now; }),
                     excluded_.end());
 }
 

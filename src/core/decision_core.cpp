@@ -311,8 +311,9 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
 // 每個事件的最後：處理等待內插的幀，再看收幀中的確認和等待中的推薦有沒有結果
 void DecisionCore::finish(Now now, Results& results) {
     advance(now, results);
-    if (std::optional<DropCheck> check = settle_check(now)) {
-        results.drop_check = std::move(check);
+    // 這個事件已經回了一個確認（新請求取代前先回舊的）時，新的那個留到下一個事件再回
+    if (!results.drop_check) {
+        results.drop_check = settle_check(now);
     }
     if (std::optional<DropSuggestion> suggestion = settle_suggestion(now)) {
         results.drop_suggestion = std::move(suggestion);
@@ -375,10 +376,12 @@ bool DecisionCore::resolve(Now now, Results& results) {
     const terrain::Grid grid = project(frame, at_frame, terrain::cells_to_ring_edge(config_) + 1);
     const std::optional<double> height = terrain::zone_depth(grid, config_.zone.width_cells);
     if (check_) {
-        results.drop_check = collect(*waiting_, check_frame(grid, height, at_frame, position_at_frame));
-        // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
-        if (results.drop_check && results.drop_check->reason && terrain::is_terrain(*results.drop_check->reason)) {
-            excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
+        if (std::optional<DropCheck> check = collect(*waiting_, check_frame(grid, height, at_frame, position_at_frame))) {
+            // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
+            if (check->reason && terrain::is_terrain(*check->reason)) {
+                excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
+            }
+            results.drop_check = std::move(check);
         }
     }
     results.height = Height{height, DataState::ok};

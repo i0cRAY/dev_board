@@ -544,3 +544,37 @@ TEST_CASE("stale: everything works again once the data comes back") {
     REQUIRE(result.has_value());
     CHECK(result->ok);
 }
+
+// 前一個確認已經該回了（過期或到期），在下一個事件之前收到新的確認：前一個的結果不能被蓋掉
+TEST_CASE("stale: a new check right after the old one is due still answers the old one") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    std::uint32_t first = 0;
+    std::string reason;
+    SUBCASE("data went stale") {
+        link.run(0, 200);
+        link.check(200);
+        first = link.last_request_id();
+        const Results second = link.check(750);
+        REQUIRE(second.drop_check.has_value());
+        CHECK(second.drop_check->request_id == first);
+        reason = name(second.drop_check->reason);
+        // 新的確認在下一個事件回
+        const Results next = link.tick(760);
+        REQUIRE(next.drop_check.has_value());
+        CHECK(next.drop_check->request_id == first + 1);
+        CHECK(name(next.drop_check->reason) == "no_depth");
+    }
+    SUBCASE("deadline passed while a frame waits for PX4") {
+        link.run(0, 1000);
+        link.check(1000);
+        first = link.last_request_id();
+        link.run(1200, 2400, true, true, 200);  // 1.5 秒內只有 7 幀
+        link.frame(2450, 2450);                 // 等 PX4 的後一筆
+        const Results second = link.check(2550);
+        REQUIRE(second.drop_check.has_value());
+        CHECK(second.drop_check->request_id == first);
+        reason = name(second.drop_check->reason);
+    }
+    CHECK(reason == "no_depth");
+}

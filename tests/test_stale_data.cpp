@@ -102,17 +102,26 @@ public:
                                config_.camera.depth.height, depth_},
                               at(now_ms));
     }
-    // sim time 和本機時鐘一起走，每 step_ms 送一次 PX4 和（depth 為 true 時）同一時間的深度幀
-    void run(std::int64_t from_ms, std::int64_t to_ms, bool depth = true, bool with_px4 = true,
-             std::int64_t step_ms = 100) {
+    // sim time 和本機時鐘一起走，每 step_ms 送一次 PX4 和（depth 為 true 時）同一時間的深度幀。
+    // 回傳途中最後一個確認結果
+    std::optional<DropCheck> run(std::int64_t from_ms, std::int64_t to_ms, bool depth = true, bool with_px4 = true,
+                                 std::int64_t step_ms = 100) {
+        std::optional<DropCheck> check;
+        const auto keep = [&check](const Results& results) {
+            if (results.drop_check) {
+                check = results.drop_check;
+            }
+        };
         for (std::int64_t t = from_ms; t <= to_ms; t += step_ms) {
             if (with_px4) {
-                px4(t, t);
+                keep(attitude(t, t));
+                keep(position(t, t));
             }
             if (depth) {
-                frame(t, t);
+                keep(frame(t, t));
             }
         }
+        return check;
     }
 
     Results tick(std::int64_t now_ms) { return core_.on_tick(at(now_ms)); }
@@ -532,4 +541,49 @@ TEST_CASE("interpolation: after a frame that cannot be interpolated, the next us
     CHECK(name(results.height->state) == "ok");
     CHECK(results.height->agl.has_value());
     CHECK_FALSE(link.tick(1280).height.has_value());
+}
+
+// 過期中斷的確認不加入排除清單；資料恢復後高度、推薦、確認都恢復正常
+TEST_CASE("stale: everything works again once the data comes back") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    REQUIRE_FALSE(link.check(1000).drop_check.has_value());
+    std::string reason;
+    std::optional<DropCheck> stale;
+    SUBCASE("depth stops") {
+        stale = link.run(1100, 1600, false);
+        reason = "no_depth";
+    }
+    SUBCASE("PX4 stops") {
+        stale = link.run(1100, 1600, true, false);
+        reason = "no_px4";
+    }
+    SUBCASE("PX4 2 s ahead") {
+        link.set_px4_offset(2000);
+        stale = link.run(1100, 1600);
+        reason = "no_px4";
+        link.set_px4_offset(0);
+    }
+    REQUIRE(stale.has_value());
+    CHECK(name(stale->reason) == reason);
+    const Results tick = link.tick(1601);
+    REQUIRE(tick.height.has_value());
+    CHECK(name(tick.height->state) == reason);
+
+    link.run(1700, 1800);
+    CHECK_FALSE(link.tick(1800).height.has_value());
+    const Results suggestion = link.suggest(1800);
+    REQUIRE(suggestion.drop_suggestion.has_value());
+    REQUIRE(suggestion.drop_suggestion->ok);
+    CHECK(suggestion.drop_suggestion->point->forward_m == 0.0);  // 中斷的確認沒有排除正下方
+    CHECK(suggestion.drop_suggestion->point->right_m == 0.0);
+    REQUIRE_FALSE(link.check(1800).drop_check.has_value());
+    std::optional<DropCheck> result;
+    for (std::int64_t t = 1900; t <= 2800 && !result; t += 100) {
+        link.px4(t, t);
+        result = link.frame(t, t).drop_check;
+    }
+    REQUIRE(result.has_value());
+    CHECK(result->ok);
 }

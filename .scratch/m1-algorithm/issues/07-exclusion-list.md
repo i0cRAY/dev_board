@@ -23,3 +23,7 @@ Blocked by: 06
 2026-11-29（06 留下的事）：
 - `SuggestRequest` 現在只有 `request_id`，`exclude_last` 在 07 加。`search::places` 沒有排除的那一步，`PlaceCheck::reason` 和 `counts` 的 `excluded` 一律是 0；§8.3 的順序是 0 個點 → `too_high` → 排除 → `evaluate`。
 - 推薦點的世界座標已經是 `DropPoint::north_m`、`east_m`（yaw、north、east 都內插到幀時間），「上一次推薦的點」可以直接存它。drop_check 的 Z 中心世界座標要另外算：`DropCheck` 現在沒有帶最後一幀的姿態和位置。
+
+2026-11-30（07 review 的決定）：
+- ST2（P3，測試輔助函式重複）：`kDegree`、`hover`、`name()` 在 `tests/test_exclusion.cpp` 和其他測試檔各有一份，內容一樣。使用者選 **O1 維持現狀**，每個測試檔自帶輔助函式。理由：這是 repo 現有的寫法，抽成 `tests/test_support.h` 要改 5 個跟 07 無關的測試檔；`name()` 到 M2 有正式的「原因轉字串」函式時可以直接改用那個。之後如果要整理，另開 PR 做，不放進 07。
+- ST1（P3，地形原因寫了兩份）：已在 5adddd6 改成共用 `terrain::is_terrain`。

@@ -301,7 +301,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     // 等待中的幀不會被取代，它後面只留最新的一幀
     (waiting_ ? queued_ : waiting_) = ArrivedFrame{frame, now, ++frames_received_};
     finish(now, results);
-    const DataState age = data_age(now);
+    const DataState age = freshness(now);
     if (!results.height && age != DataState::ok) {
         results.height = Height{std::nullopt, age};
     }
@@ -418,7 +418,7 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
     }
     const SuggestRequest request = pending_suggestion_->request;
     std::optional<SuggestReason> reason;
-    switch (data_age(now)) {
+    switch (freshness(now)) {
         case DataState::no_depth: reason = SuggestReason::no_depth; break;
         case DataState::no_px4: reason = SuggestReason::no_px4; break;
         case DataState::ok:
@@ -479,7 +479,7 @@ void DecisionCore::forget_expired_exclusions() {
     const std::uint64_t now = *sim_time_ms_;
     const auto expire_ms = static_cast<std::uint64_t>(config_.suggest.exclude_expire_ms);
     excluded_.erase(std::remove_if(excluded_.begin(), excluded_.end(),
-                                   [&](const Exclusion& e) { return e.added_ms + expire_ms <= now; }),
+                                   [&](const Exclusion& e) { return now - e.added_ms >= expire_ms; }),
                     excluded_.end());
 }
 
@@ -654,7 +654,7 @@ Results DecisionCore::on_tick(Now now) {
 
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）
 DataState DecisionCore::state(Now now) const {
-    const DataState age = data_age(now);
+    const DataState age = freshness(now);
     if (age == DataState::ok && newest_failed_) {
         return DataState::no_px4;
     }
@@ -665,7 +665,7 @@ bool DecisionCore::stale(const std::optional<Now>& at, Now now) const {
     return !at || now - *at > std::chrono::milliseconds(config_.timing.data_max_age_ms);
 }
 
-DataState DecisionCore::data_age(Now now) const {
+DataState DecisionCore::freshness(Now now) const {
     if (stale(depth_at_, now)) {
         return DataState::no_depth;
     }

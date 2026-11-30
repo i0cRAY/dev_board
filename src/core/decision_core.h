@@ -174,7 +174,7 @@ private:
     // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）。最近處理完的幀內插不到也是 no_px4
     DataState state(Now now) const;
     // 只看資料年齡：深度幀、姿態、位置最後收到，或連續沒有能用的幀，超過 timing.data_max_age_ms 就過期
-    DataState data_age(Now now) const;
+    DataState freshness(Now now) const;
     // 沒收過，或最後收到超過 timing.data_max_age_ms
     bool stale(const std::optional<Now>& at, Now now) const;
     // 收幀中的確認遇到資料過期（§5）或期限到了（§7）就回報

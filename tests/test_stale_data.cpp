@@ -608,3 +608,20 @@ TEST_CASE("stale: a waiting frame resolved after depth has gone stale gives no h
     CHECK(name(results.height->state) == "no_depth");
     CHECK_FALSE(results.height->agl.has_value());
 }
+
+// 連續沒有能用的幀從最後一個能用的幀「收到」時算起，不是從它等完內插、算出高度時
+TEST_CASE("stale: no usable frame for 500 ms counts from when the last usable frame arrived") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);  // PX4 只到 1000 ms，等滿 100 ms 後用最後一筆（差 50 ms）
+    const Results usable = link.tick(1150);
+    REQUIRE(usable.height.has_value());
+    REQUIRE(name(usable.height->state) == "ok");
+    // 之後 PX4 的時間快 1.5 秒，每一幀都比緩衝早、被丟掉，但深度和 PX4 都沒過期
+    link.set_px4_offset(1500);
+    link.run(1200, 1550, true, true, 50);
+    const Results tick = link.tick(1551);
+    REQUIRE(tick.height.has_value());
+    CHECK(name(tick.height->state) == "no_px4");
+}

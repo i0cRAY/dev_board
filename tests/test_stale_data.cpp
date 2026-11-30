@@ -595,3 +595,16 @@ TEST_CASE("stale: after depth comes back, the first frame waiting for PX4 is wai
     REQUIRE(results.drop_suggestion.has_value());
     CHECK(results.drop_suggestion->ok);
 }
+
+// 過期的資料不拿來算任何結果：等內插的幀到它的後一筆 PX4 才到時已經超過 500 ms，深度過期了
+TEST_CASE("stale: a waiting frame resolved after depth has gone stale gives no height") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);  // 等 PX4 的後一筆
+    link.attitude(1100, 1100);
+    const Results results = link.position(1100, 1560);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "no_depth");
+    CHECK_FALSE(results.height->agl.has_value());
+}

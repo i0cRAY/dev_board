@@ -348,7 +348,11 @@ bool DecisionCore::resolve(Now now, Results& results) {
     if (attitude.fit == Fit::wait || position.fit == Fit::wait) {
         return false;
     }
-    // 過期的 PX4 不拿來算任何結果，即使夾得住這一幀（§5「資料過期」）
+    // 過期的資料不拿來算任何結果，即使夾得住這一幀（§5「資料過期」）：深度優先
+    if (stale(depth_at_, now)) {
+        results.height = Height{std::nullopt, DataState::no_depth};
+        return true;
+    }
     if (stale(attitude_at_, now) || stale(position_at_, now)) {
         results.height = Height{std::nullopt, DataState::no_px4};
         return true;

@@ -29,3 +29,9 @@ Blocked by: 05, 07
 - 06 的推薦在最新一幀內插不到時**直接回 `no_px4`**（`tests/test_suggest.cpp` 的「suggest: without depth or PX4 data」的「the newest frame cannot be interpolated is no_px4」SUBCASE）。08 改成先等它、等下一個能用的幀最多 500 ms 時，這個 SUBCASE 要跟著改。
 - 推薦的 §8.2 第 1 步現在只看 `state()`（從沒收過資料），沒有檢查資料年齡：深度或 PX4 超過 500 ms 還是會回 `ok`（06 QA 的 S13），跟 drop_check、`height` 一樣等 08。
 - 推薦用的最新一幀存在 `latest_`（深度＋內插好的姿態、位置）；sim time 倒退時「還沒用掉的最新一幀」要清掉的就是它。
+
+2026-11-30（07 留下的事）：
+- 排除清單在 `DecisionCore::excluded_`，上一次推薦的點在 `last_suggested_`；sim time 倒退時兩個都要清空。
+- 「最後已知的 sim time」是 `sim_time_ms_`：深度幀、姿態、位置收過的時間裡**最大的**，只會變大（`see_sim_time`）。sim time 倒退時要一起重設，否則重置後 drop_check 加入的點（記的是新的、較小的幀時間）會在下一次推薦時馬上被判到期，`exclude_last` 加入的點則要等新的 sim time 追過舊的最大值才到期。
+- 到期的排除點只在推薦時清掉（`forget_expired_exclusions`）；同一個地方一直確認不合格又不按推薦時清單會變長（07 QA 實測 200 筆時推薦多約 1 ms）。
+- 重送同一個 `request_id` 帶 `exclude_last` 會再排除一次（第二次排掉剛推薦的新點），去重照 §9.1 由 M2 做。

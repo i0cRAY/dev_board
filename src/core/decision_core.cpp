@@ -292,10 +292,11 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     // 期限到了這一幀就不算進確認：先回 no_depth
     Results results = with_check(settle_check(now));
     see_source_time(depth_time_, static_cast<std::int64_t>(frame.timestamp_ms));
-    depth_at_ = now;
-    if (!usable_at_) {
-        usable_at_ = now;  // 連續沒有能用的幀從第一幀算起
+    // 連續沒有能用的幀從第一幀算起；深度停過（過期）再恢復時從恢復的那一幀重新算
+    if (!usable_at_ || stale(depth_at_, now)) {
+        usable_at_ = now;
     }
+    depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
     see_sim_time(frame.timestamp_ms);
     // 等待中的幀不會被取代，它後面只留最新的一幀

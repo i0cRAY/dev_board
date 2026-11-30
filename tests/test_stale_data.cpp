@@ -578,3 +578,20 @@ TEST_CASE("stale: a new check right after the old one is due still answers the o
     }
     CHECK(reason == "no_depth");
 }
+
+// 深度停了超過 500 ms 又恢復，PX4 一直正常：恢復後第一幀在等 PX4 的後一筆時是在等，不是 no_px4
+TEST_CASE("stale: after depth comes back, the first frame waiting for PX4 is waited for") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 3000, false);  // 深度停在 1000 ms，PX4 照常
+    CHECK_FALSE(link.frame(3010, 3010).height.has_value());
+    CHECK_FALSE(link.tick(3015).height.has_value());
+    CHECK_FALSE(link.suggest(3015).drop_suggestion.has_value());
+    link.attitude(3100, 3050);
+    const Results results = link.position(3100, 3050);
+    REQUIRE(results.height.has_value());
+    CHECK(name(results.height->state) == "ok");
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+}

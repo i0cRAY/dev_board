@@ -302,6 +302,8 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
     see_sim_time(frame.timestamp_ms);
+    // 先判已經能判的幀，排在後面的那一幀才不會在輪到它之前就被這一幀擠掉
+    advance(now, results);
     // 等待中的幀不會被取代，它後面只留最新的一幀。推薦在等的那一幀被擠掉時改等擠掉它的這一幀（§8.1）
     if (queued_ && pending_suggestion_ && pending_suggestion_->from == queued_->seq) {
         pending_suggestion_->from = frames_received_ + 1;
@@ -423,7 +425,8 @@ Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now)
     }
     // §8.1：用最新一幀，它不能用就等之後第一個能用的幀。最後一個能用的幀一定在請求之前收到，
     // 所以最多等 data_max_age_ms 就會因為「連續沒有能用的幀」回 no_px4；
-    // 那時請求時的最新一幀還沒判出來的話再等它的結果（最多 interpolation_max_ms）
+    // 那時請求時的最新一幀還沒判出來的話再等它的結果。它被擠掉就改等擠掉它的那一幀，
+    // 所以最多等到請求後約 2 × interpolation_max_ms
     pending_suggestion_ = PendingSuggestion{request, frames_received_};
     finish(now, results);
     return results;
@@ -439,7 +442,7 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
     switch (freshness(now)) {
         case DataState::no_depth: reason = SuggestReason::no_depth; break;
         case DataState::no_px4:
-            // §8.1：請求時的最新一幀還在等內插就等它的結果（最多 interpolation_max_ms）。PX4 本身過期時不等
+            // §8.1：請求時的最新一幀還在等內插就等它的結果（最多到它收到後 interpolation_max_ms）。PX4 本身過期時不等
             if (!px4_stale(now) && unresolved(pending_suggestion_->from)) {
                 return std::nullopt;
             }

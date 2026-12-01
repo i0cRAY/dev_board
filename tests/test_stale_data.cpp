@@ -792,6 +792,25 @@ TEST_CASE("suggest waits: when the queued newest frame is replaced, the replacin
     CHECK(results.drop_suggestion->frame_timestamp == 1540);
 }
 
+// 等待中的幀到期的那個事件剛好收到新幀：排在後面的請求時那一幀先判，不被新幀擠掉
+TEST_CASE("suggest waits: the queued newest frame is judged before a frame arriving at the waiting frame's deadline") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 1400, false);  // 深度停在 1000 ms，PX4 照常
+    link.frame(300, 1410);        // 亂序的舊幀，比 PX4 緩衝早，丟掉
+    link.px4(1500, 1500);
+    link.frame(1505, 1505);  // 等 PX4 的後一筆
+    link.frame(1508, 1508);  // 排在它後面
+    CHECK_FALSE(link.suggest(1511).drop_suggestion.has_value());
+    CHECK_FALSE(link.frame(1600, 1605).drop_suggestion.has_value());  // 1505 到期，1508 接著等
+    link.attitude(1550, 1606);
+    const Results results = link.position(1550, 1606);  // 夾得住 1508，1600 還要等
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1508);
+}
+
 // 請求時的最新一幀在等內插、後面排的幀被更新的擠掉：推薦還是用請求時的那一幀，不改等更新的
 TEST_CASE("suggest waits: frames replaced behind the requested one do not move the wait") {
     const Config config = load_config(kConfigPath);

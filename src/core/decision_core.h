@@ -174,7 +174,7 @@ private:
     std::optional<DropSuggestion> settle_suggestion(Now now);
     // 第 seq 個收到的幀還沒判出能不能用：在等內插、或排在等待中的幀後面
     bool unresolved(std::uint64_t seq) const;
-    // 姿態或位置最後收到超過 timing.data_max_age_ms
+    // 姿態或位置沒收過，或最後收到超過 timing.data_max_age_ms
     bool px4_stale(Now now) const;
     // 每個事件的最後：處理等待內插的幀，再看確認和推薦有沒有結果
     void finish(Now now, Results& results);

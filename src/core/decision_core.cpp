@@ -297,8 +297,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     }
     // 深度停過（過期）再恢復：停之前判成不能用的幀不算到恢復之後
     if (stale(depth_at_, now)) {
-        newest_failed_ = false;
-        unusable_seen_ = false;
+        unusable_ = Unusable::none;
     }
     depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
@@ -341,7 +340,9 @@ bool DecisionCore::resolve(Now now, Results& results) {
     const Lookup<Attitude> attitude = bracket(attitudes_, t, waited, max_ms);
     const Lookup<Position> position = bracket(positions_, t, waited, max_ms);
     if (attitude.fit == Fit::early || position.fit == Fit::early) {
-        unusable_seen_ = true;
+        if (unusable_ == Unusable::none) {
+            unusable_ = Unusable::dropped;
+        }
         return true;  // 丟掉，等下一幀
     }
     // 過期的資料不拿來算任何結果，即使夾得住這一幀（§5「資料過期」）：深度優先，內插不到也是 no_depth
@@ -351,8 +352,7 @@ bool DecisionCore::resolve(Now now, Results& results) {
     }
     if (attitude.fit == Fit::missing || position.fit == Fit::missing) {
         // 內插不到：這一幀的高度是 no_px4，確認也回 no_px4（§5 的表）
-        newest_failed_ = true;
-        unusable_seen_ = true;
+        unusable_ = Unusable::failed;
         results.height = Height{std::nullopt, DataState::no_px4};
         return true;
     }
@@ -365,8 +365,7 @@ bool DecisionCore::resolve(Now now, Results& results) {
     }
     const DepthFrame& frame = waiting_->frame;
     usable_at_ = std::max(*usable_at_, waiting_->arrived);
-    newest_failed_ = false;
-    unusable_seen_ = false;
+    unusable_ = Unusable::none;
     const Attitude& a1 = *attitude.bracket.before;
     const Attitude& a2 = *attitude.bracket.after;
     const Position& p1 = *position.bracket.before;
@@ -670,7 +669,7 @@ Results DecisionCore::on_tick(Now now) {
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）
 DataState DecisionCore::state(Now now) const {
     const DataState age = freshness(now);
-    if (age == DataState::ok && newest_failed_) {
+    if (age == DataState::ok && unusable_ == Unusable::failed) {
         return DataState::no_px4;
     }
     return age;
@@ -686,7 +685,7 @@ DataState DecisionCore::freshness(Now now) const {
     }
     // 連續 data_max_age_ms 沒有能用的幀（§5 第 2 步）：這段時間收到的幀真的判成不能用才算。
     // 只是沒收到幀是深度的問題，還在等內插的幀要等它的結果（§8.1）
-    if (stale(attitude_at_, now) || stale(position_at_, now) || (unusable_seen_ && stale(usable_at_, now))) {
+    if (stale(attitude_at_, now) || stale(position_at_, now) || (unusable_ != Unusable::none && stale(usable_at_, now))) {
         return DataState::no_px4;
     }
     return DataState::ok;

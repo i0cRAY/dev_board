@@ -252,8 +252,10 @@ private:
     std::uint64_t frames_received_ = 0;  // 收過幾個深度幀，也是最新一幀的 seq
     std::optional<UsableFrame> latest_;
     std::optional<PendingSuggestion> pending_suggestion_;
-    bool newest_failed_ = false;  // 最近處理完的幀內插不到（§5 的表：no_px4）
-    bool unusable_seen_ = false;  // 最後一個能用的幀之後，有幀判成不能用（比緩衝早被丟掉或內插不到）
+    // 最後一個能用的幀之後（或深度停過再恢復之後）判成不能用的幀：有內插不到的是 failed
+    // （§5 的表：no_px4），只有比緩衝早被丟掉的是 dropped。兩種都算「沒有能用的幀」
+    enum class Unusable { none, dropped, failed };
+    Unusable unusable_ = Unusable::none;
     std::optional<std::int64_t> depth_time_;  // 上一個深度幀、PX4 訊息（姿態或位置）的時間
     std::optional<std::int64_t> px4_time_;
     std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的

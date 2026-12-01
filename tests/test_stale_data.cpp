@@ -277,6 +277,13 @@ TEST_CASE("stale: PX4 time 2 s off from depth is no_px4") {
     SUBCASE("PX4 behind") {
         link.set_px4_offset(-2000);
         link.run(2000, 2600);
+        // 高度和確認不等最新一幀：前一幀內插不到就馬上是 no_px4
+        const Results tick = link.tick(2600);
+        REQUIRE(tick.height.has_value());
+        CHECK(name(tick.height->state) == "no_px4");
+        const Results check = link.check(2600);
+        REQUIRE(check.drop_check.has_value());
+        CHECK(name(check.drop_check->reason) == "no_px4");
         link.tick(2700);  // 最新一幀（2600）等滿 100 ms，內插不到
         all_report(link, 2700, "no_px4");
     }
@@ -764,4 +771,39 @@ TEST_CASE("suggest waits: the newest frame queued behind a waiting one is waited
     REQUIRE(results.drop_suggestion.has_value());
     CHECK(results.drop_suggestion->ok);
     CHECK(results.drop_suggestion->frame_timestamp == 1508);
+}
+
+// 同上，請求時的最新一幀還沒判出來就被更新的幀擠出排隊：等擠掉它的那一幀
+TEST_CASE("suggest waits: when the queued newest frame is replaced, the replacing frame is waited for") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 1400, false);  // 深度停在 1000 ms，PX4 照常
+    link.frame(300, 1410);        // 亂序的舊幀，比 PX4 緩衝早，丟掉
+    link.px4(1500, 1500);
+    link.frame(1505, 1505);  // 等 PX4 的後一筆
+    link.frame(1508, 1508);  // 排在它後面
+    CHECK_FALSE(link.suggest(1511).drop_suggestion.has_value());
+    CHECK_FALSE(link.frame(1540, 1540).drop_suggestion.has_value());  // 把 1508 擠掉
+    link.attitude(1600, 1560);
+    const Results results = link.position(1600, 1560);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1540);
+}
+
+// 請求時的最新一幀在等內插、後面排的幀被更新的擠掉：推薦還是用請求時的那一幀，不改等更新的
+TEST_CASE("suggest waits: frames replaced behind the requested one do not move the wait") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.frame(1050, 1050);  // 等 PX4 的後一筆
+    CHECK_FALSE(link.suggest(1051).drop_suggestion.has_value());
+    link.frame(1060, 1060);  // 排在後面
+    link.frame(1070, 1070);  // 把 1060 擠掉
+    link.attitude(1065, 1080);
+    const Results results = link.position(1065, 1080);  // 夾得住 1050，1070 還要等
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1050);
 }

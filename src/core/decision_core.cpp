@@ -302,7 +302,10 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
     see_sim_time(frame.timestamp_ms);
-    // 等待中的幀不會被取代，它後面只留最新的一幀
+    // 等待中的幀不會被取代，它後面只留最新的一幀。推薦在等的那一幀被擠掉時改等擠掉它的這一幀（§8.1）
+    if (queued_ && pending_suggestion_ && pending_suggestion_->from == queued_->seq) {
+        pending_suggestion_->from = frames_received_ + 1;
+    }
     (waiting_ ? queued_ : waiting_) = ArrivedFrame{frame, now, ++frames_received_};
     finish(now, results);
     const DataState age = freshness(now);

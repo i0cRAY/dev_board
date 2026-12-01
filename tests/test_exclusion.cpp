@@ -11,9 +11,11 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 // 排除清單和「換一個」（dev_board_spec.md §8.8）
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 using synthetic::Scene;
 
@@ -23,22 +25,16 @@ constexpr const char* kConfigPath = "config/dev_board.json";
 constexpr double kDegree = 3.14159265358979323846 / 180.0;
 constexpr std::uint32_t kFiveMinutesMs = 5 * 60 * 1000;
 
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
-
 // 一架飛機和它的判斷核心。sim time 和本機時鐘一起走：sim time t ms 的事件帶 now = t ms
 class Flight {
 public:
     explicit Flight(const Config& config) : config_(config), core_(config) {}
 
-    // PX4 在 sim time t − 100、t + 100 ms 停在 pose（速度 vx、vy），送一幀 sim time t 的深度。
+    // PX4 在 sim time t − 100、t、t + 100 ms 停在 pose（速度 vx、vy），送一幀 sim time t 的深度。
     // 換姿態的兩幀要隔 200 ms 以上，內插才不會用到上一個姿態
     Results look(const Scene& scene, const Pose& pose, std::uint32_t t, double vx = 0.0, double vy = 0.0,
                  const synthetic::Options& options = {}) {
-        for (const std::uint32_t px4 : {t - 100, t + 100}) {
+        for (const std::uint32_t px4 : {t - 100, t, t + 100}) {
             core_.on_attitude({px4, pose.roll, pose.pitch, pose.yaw}, at(t));
             core_.on_position({px4, pose.north_m, pose.east_m, pose.down_m, vx, vy}, at(t));
         }
@@ -68,9 +64,23 @@ public:
         return *results.drop_suggestion;
     }
 
-    // 從 sim time t 起按「確認」，每 100 ms 送一幀，收滿 drop_check.frames 幀
+    // 按「推薦」，最新一幀還不能用，結果要等
+    void suggest_later(bool exclude_last = false) {
+        REQUIRE_FALSE(core_.on_suggest_request({++request_id_, exclude_last}, at(now_)).drop_suggestion.has_value());
+    }
+
+    // 本機時鐘往前 ms，回傳這時出來的推薦結果
+    DropSuggestion wait(std::uint32_t ms) {
+        now_ += ms;
+        const Results results = core_.on_tick(at(now_));
+        REQUIRE(results.drop_suggestion.has_value());
+        return *results.drop_suggestion;
+    }
+
+    // sim time t − 100 送一幀，t 時按「確認」，從 t 起每 100 ms 送一幀，收滿 drop_check.frames 幀
     DropCheck check(const Scene& scene, const Pose& pose, std::uint32_t t, double vx = 0.0, double vy = 0.0,
                     const synthetic::Options& options = {}) {
+        look(scene, pose, t - 100, vx, vy, options);
         core_.on_check_request({++request_id_}, at(t));
         for (int i = 0; i < config_.drop_check.frames; ++i) {
             const Results results = look(scene, pose, t + 100u * static_cast<std::uint32_t>(i), vx, vy, options);
@@ -148,23 +158,6 @@ Pose tilted(double height_m) {
     return pose;
 }
 
-std::string name(const std::optional<SuggestReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case SuggestReason::no_depth: return "no_depth";
-        case SuggestReason::no_px4: return "no_px4";
-        case SuggestReason::tilted: return "tilted";
-        case SuggestReason::too_low: return "too_low";
-        case SuggestReason::too_high: return "too_high";
-        case SuggestReason::invalid_depth: return "invalid_depth";
-        case SuggestReason::terrain: return "terrain";
-        case SuggestReason::excluded: return "excluded";
-    }
-    return "?";
-}
-
 }  // namespace
 
 // Q8：「換一個」被拒絕也算排除，操作員已經說不要那一點
@@ -233,24 +226,6 @@ TEST_CASE("exclusion: the last suggested point is forgotten once it is excluded"
 }
 
 namespace {
-
-std::string name(const std::optional<CheckReason>& reason) {
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-    }
-    return "?";
-}
 
 // 推薦用的那一幀機身在 frame（north、east、yaw）時，Z 中心離 (north, east) 不到 2 m 的位置都是 excluded，
 // 其他都不是。離 2 m 不到 1 mm 的位置不看：浮點數可能落在任一邊
@@ -452,8 +427,9 @@ TEST_CASE("exclusion: the last known sim time comes from whichever source is ahe
         CHECK(apart(*first.point, *later.point) == 0.0);
     }
     SUBCASE("a frame runs ahead of PX4: another one is added at the frame time") {
-        flight.frame_only(hover(7.5), 5000);  // 內插不到，推薦回 no_px4，但仍先排除
-        CHECK(name(flight.suggest(true).reason) == "no_px4");
+        flight.frame_only(hover(7.5), 5000);  // 內插不到，推薦等到資料過期才回（失敗），但仍先排除
+        flight.suggest_later(true);
+        CHECK_FALSE(flight.wait(501).ok);
         flight.look({}, hover(7.5), 5000 + kFiveMinutesMs - 100 - 1);
         const DropSuggestion later = flight.suggest();
         REQUIRE(later.ok);

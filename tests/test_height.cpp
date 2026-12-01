@@ -11,8 +11,10 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 using namespace dev_board;
+using namespace test_support;
 using synthetic::Pose;
 using synthetic::Scene;
 
@@ -22,12 +24,6 @@ constexpr const char* kConfigPath = "config/dev_board.json";
 constexpr double kDegree = 3.14159265358979323846 / 180.0;
 
 Now at(int ms) { return Now{} + std::chrono::milliseconds(ms); }
-
-Pose hover(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
-}
 
 DepthFrame frame_of(const Config& config, const Scene& scene, const Pose& pose,
                     std::uint64_t sim_ms, const synthetic::Options& options = {}) {

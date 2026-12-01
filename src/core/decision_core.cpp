@@ -19,6 +19,9 @@ using Vec3 = std::array<double, 3>;
 // 角度的上限多留一點：MAVLink 是 float，最接近 π 的 float 比 double 的 π 大約 9e-8
 constexpr double kMaxAngle = kPi + 1e-6;
 
+// 同一來源的時間比上一筆小這麼多以上就是 sim time 倒退（§5）
+constexpr std::int64_t kRollbackMs = 1000;
+
 // 依 sim time 排好的 PX4 緩衝，加入時丟掉比最新一筆早超過 keep_ms 的
 template <class Sample>
 void remember(std::vector<Sample>& buffer, const Sample& sample, int keep_ms) {
@@ -31,7 +34,7 @@ void remember(std::vector<Sample>& buffer, const Sample& sample, int keep_ms) {
                  }));
 }
 
-// 夾住時間 t 的前後兩筆，t = before + a·(after − before)。剛好相等時 before、after 是同一筆
+// 夾住時間 t 的前後兩筆，t = before + a·(after − before)。剛好相等、或直接用最後一筆時 before、after 是同一筆
 template <class Sample>
 struct Bracket {
     const Sample* before;
@@ -39,24 +42,49 @@ struct Bracket {
     double a;
 };
 
+// 一路 PX4 對幀時間的結果（§5 第 2 步）
+enum class Fit {
+    found,    // 夾得住，或直接用最後一筆
+    wait,     // 後一筆還沒到，還要等
+    missing,  // 內插不到
+    early,    // 比緩衝區最舊的還早：丟掉這一幀
+};
+
 template <class Sample>
-std::optional<Bracket<Sample>> bracket(const std::vector<Sample>& buffer, std::int64_t t) {
+struct Lookup {
+    Fit fit;
+    Bracket<Sample> bracket;  // found 時才有意義
+};
+
+// 後一筆還沒到時，等了 waited 之後最後一筆跟 t 差 ≤ max_ms 就直接用，再大就是 missing；
+// 前後兩筆的間距 > max_ms 也是 missing
+template <class Sample>
+Lookup<Sample> bracket(const std::vector<Sample>& buffer, std::int64_t t, bool waited, std::int64_t max_ms) {
     const auto after = std::find_if(buffer.begin(), buffer.end(), [t](const Sample& s) {
         return static_cast<std::int64_t>(s.time_boot_ms) >= t;
     });
     if (after == buffer.end()) {
-        return std::nullopt;  // 後一筆還沒到
+        if (!waited) {
+            return {Fit::wait, {}};
+        }
+        if (!buffer.empty() && t - static_cast<std::int64_t>(buffer.back().time_boot_ms) <= max_ms) {
+            return {Fit::found, {&buffer.back(), &buffer.back(), 0.0}};
+        }
+        return {Fit::missing, {}};
     }
     if (static_cast<std::int64_t>(after->time_boot_ms) == t) {
-        return Bracket<Sample>{&*after, &*after, 0.0};
+        return {Fit::found, {&*after, &*after, 0.0}};
     }
     if (after == buffer.begin()) {
-        return std::nullopt;  // 比緩衝區最舊的還早
+        return {Fit::early, {}};
     }
     const Sample& before = *(after - 1);
+    if (static_cast<std::int64_t>(after->time_boot_ms - before.time_boot_ms) > max_ms) {
+        return {Fit::missing, {}};  // 前後兩筆的間距太大：PX4 斷過線，中間的晃動看不出來
+    }
     const double a = static_cast<double>(t - static_cast<std::int64_t>(before.time_boot_ms)) /
                      static_cast<double>(after->time_boot_ms - before.time_boot_ms);
-    return Bracket<Sample>{&before, &*after, a};
+    return {Fit::found, {&before, &*after, a}};
 }
 
 double lerp(double from, double to, double a) { return from + a * (to - from); }
@@ -65,13 +93,6 @@ double lerp(double from, double to, double a) { return from + a * (to - from); }
 Results with_check(std::optional<DropCheck> check) {
     Results results;
     results.drop_check = std::move(check);
-    return results;
-}
-
-// 高度和確認結果
-Results with_height(const Height& height, std::optional<DropCheck> check) {
-    Results results = with_check(std::move(check));
-    results.height = height;
     return results;
 }
 
@@ -231,29 +252,33 @@ DecisionCore::DecisionCore(const Config& config) : config_(config) {
 }
 
 Results DecisionCore::on_attitude(const Attitude& attitude, Now now) {
-    const Results expired = with_check(expire(now));
+    Results results = with_check(settle_check(now));
     // 任一個角度超過 ±kMaxAngle（含 NaN、inf）整筆不收：進到後面會變成未定義的浮點數轉整數，
     // 很大的有限值內插時也會溢位
-    if (!(std::abs(attitude.roll) <= kMaxAngle) || !(std::abs(attitude.pitch) <= kMaxAngle) ||
-        !(std::abs(attitude.yaw) <= kMaxAngle)) {
-        return expired;
+    if (std::abs(attitude.roll) <= kMaxAngle && std::abs(attitude.pitch) <= kMaxAngle &&
+        std::abs(attitude.yaw) <= kMaxAngle) {
+        see_source_time(px4_time_, attitude.time_boot_ms);
+        remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
+        attitude_at_ = now;
+        see_sim_time(attitude.time_boot_ms);
     }
-    remember(attitudes_, attitude, config_.timing.px4_buffer_ms);
-    see_sim_time(attitude.time_boot_ms);
-    return expired;
+    finish(now, results);
+    return results;
 }
 
 Results DecisionCore::on_position(const Position& position, Now now) {
-    const Results expired = with_check(expire(now));
+    Results results = with_check(settle_check(now));
     // 任一個值不是有限值整筆不收：內插出 NaN 時 moving 的比較不成立，在移動也會判合格；
     // 推薦點的世界座標也會是 NaN
-    if (!std::isfinite(position.north_m) || !std::isfinite(position.east_m) || !std::isfinite(position.down_m) ||
-        !std::isfinite(position.vx_mps) || !std::isfinite(position.vy_mps)) {
-        return expired;
+    if (std::isfinite(position.north_m) && std::isfinite(position.east_m) && std::isfinite(position.down_m) &&
+        std::isfinite(position.vx_mps) && std::isfinite(position.vy_mps)) {
+        see_source_time(px4_time_, position.time_boot_ms);
+        remember(positions_, position, config_.timing.px4_buffer_ms);
+        position_at_ = now;
+        see_sim_time(position.time_boot_ms);
     }
-    remember(positions_, position, config_.timing.px4_buffer_ms);
-    see_sim_time(position.time_boot_ms);
-    return expired;
+    finish(now, results);
+    return results;
 }
 
 Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
@@ -265,28 +290,93 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
         throw std::invalid_argument("DecisionCore::on_depth: depth_mm is not width x height");
     }
     // 期限到了這一幀就不算進確認：先回 no_depth
-    std::optional<DropCheck> check = expire(now);
-    depth_seen_ = true;
+    Results results = with_check(settle_check(now));
+    see_source_time(depth_time_, static_cast<std::int64_t>(frame.timestamp_ms));
+    if (!usable_at_) {
+        usable_at_ = now;  // 連續沒有能用的幀從第一幀算起
+    }
+    // 深度停過（過期）再恢復：停之前判成不能用的幀不算到恢復之後
+    if (stale(depth_at_, now)) {
+        unusable_ = Unusable::none;
+    }
+    depth_at_ = now;
     last_frame_timestamp_ = frame.timestamp_ms;
     see_sim_time(frame.timestamp_ms);
-    const DataState now_state = state();
-    latest_.reset();
-    if (now_state != DataState::ok) {
-        return with_height({std::nullopt, now_state}, check);
+    // 先判已經能判的幀，排在後面的那一幀才不會在輪到它之前就被這一幀擠掉
+    advance(now, results);
+    // 等待中的幀不會被取代，它後面只留最新的一幀。推薦在等的那一幀被擠掉時改等擠掉它的這一幀（§8.1）
+    if (queued_ && pending_suggestion_ && pending_suggestion_->from == queued_->seq) {
+        pending_suggestion_->from = frames_received_ + 1;
     }
-    // §5 第 2 步：姿態和位置都要夾得住才算能用
-    const std::int64_t t = static_cast<std::int64_t>(frame.timestamp_ms);
-    const auto attitude = bracket(attitudes_, t);
-    const auto position = bracket(positions_, t);
-    if (!attitude || !position) {
-        return with_check(check);
+    (waiting_ ? queued_ : waiting_) = ArrivedFrame{frame, now, ++frames_received_};
+    finish(now, results);
+    const DataState age = freshness(now);
+    if (!results.height && age != DataState::ok) {
+        results.height = Height{std::nullopt, age};
     }
-    const Attitude& a1 = *attitude->before;
-    const Attitude& a2 = *attitude->after;
-    const Position& p1 = *position->before;
-    const Position& p2 = *position->after;
-    const double attitude_a = attitude->a;
-    const double position_a = position->a;
+    return results;
+}
+
+// 每個事件的最後：處理等待內插的幀，再看收幀中的確認和等待中的推薦有沒有結果
+void DecisionCore::finish(Now now, Results& results) {
+    advance(now, results);
+    // 這個事件已經回了一個確認（新請求取代前先回舊的）時，新的那個留到下一個事件再回
+    if (!results.drop_check) {
+        results.drop_check = settle_check(now);
+    }
+    if (std::optional<DropSuggestion> suggestion = settle_suggestion(now)) {
+        results.drop_suggestion = std::move(suggestion);
+    }
+}
+
+// §5 第 2 步：依序處理等待中的幀和它後面的那一幀，直到還要等或都處理完
+void DecisionCore::advance(Now now, Results& results) {
+    while (waiting_ && resolve(now, results)) {
+        waiting_ = std::move(queued_);
+        queued_.reset();
+    }
+}
+
+// 等待中的幀：姿態和位置都夾得住時才算能用。還要等時回 false
+bool DecisionCore::resolve(Now now, Results& results) {
+    const std::int64_t t = static_cast<std::int64_t>(waiting_->frame.timestamp_ms);
+    const std::int64_t max_ms = config_.timing.interpolation_max_ms;
+    const bool waited = now - waiting_->arrived >= std::chrono::milliseconds(max_ms);
+    const Lookup<Attitude> attitude = bracket(attitudes_, t, waited, max_ms);
+    const Lookup<Position> position = bracket(positions_, t, waited, max_ms);
+    if (attitude.fit == Fit::early || position.fit == Fit::early) {
+        if (unusable_ == Unusable::none) {
+            unusable_ = Unusable::dropped;
+        }
+        return true;  // 丟掉，等下一幀
+    }
+    // 過期的資料不拿來算任何結果，即使夾得住這一幀（§5「資料過期」）：深度優先，內插不到也是 no_depth
+    if (stale(depth_at_, now)) {
+        results.height = Height{std::nullopt, DataState::no_depth};
+        return true;
+    }
+    if (attitude.fit == Fit::missing || position.fit == Fit::missing) {
+        // 內插不到：這一幀的高度是 no_px4，確認也回 no_px4（§5 的表）
+        unusable_ = Unusable::failed;
+        results.height = Height{std::nullopt, DataState::no_px4};
+        return true;
+    }
+    if (attitude.fit == Fit::wait || position.fit == Fit::wait) {
+        return false;
+    }
+    if (px4_stale(now)) {
+        results.height = Height{std::nullopt, DataState::no_px4};
+        return true;
+    }
+    const DepthFrame& frame = waiting_->frame;
+    usable_at_ = std::max(*usable_at_, waiting_->arrived);
+    unusable_ = Unusable::none;
+    const Attitude& a1 = *attitude.bracket.before;
+    const Attitude& a2 = *attitude.bracket.after;
+    const Position& p1 = *position.bracket.before;
+    const Position& p2 = *position.bracket.after;
+    const double attitude_a = attitude.bracket.a;
+    const double position_a = position.bracket.a;
     // yaw 走最短角度：機頭朝南時 yaw 在 ±π 跳，直接內插會算成朝北。
     // 結果可能稍微超出 ±π，只拿來算 cos、sin，不用再調整
     const double yaw = a1.yaw + attitude_a * wrap_angle(a2.yaw - a1.yaw);
@@ -298,42 +388,113 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
                                      lerp(p1.down_m, p2.down_m, position_a),
                                      lerp(p1.vx_mps, p2.vx_mps, position_a),
                                      lerp(p1.vy_mps, p2.vy_mps, position_a)};
-    latest_ = UsableFrame{frame, at_frame, position_at_frame};
+    latest_ = UsableFrame{frame, at_frame, position_at_frame, waiting_->seq};
     const terrain::Grid grid = project(frame, at_frame, terrain::cells_to_ring_edge(config_) + 1);
     const std::optional<double> height = terrain::zone_depth(grid, config_.zone.width_cells);
     if (check_) {
-        check = collect(frame, check_frame(grid, height, at_frame, position_at_frame));
-        // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
-        if (check && check->reason && terrain::is_terrain(*check->reason)) {
-            excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
+        if (std::optional<DropCheck> check = collect(*waiting_, check_frame(grid, height, at_frame, position_at_frame))) {
+            // §7 自動排除：地形的原因才加入，Z 中心就是機身正下方（最後一幀）
+            if (check->reason && terrain::is_terrain(*check->reason)) {
+                excluded_.push_back({{position_at_frame.north_m, position_at_frame.east_m}, frame.timestamp_ms});
+            }
+            results.drop_check = std::move(check);
         }
     }
-    return with_height({height, DataState::ok}, check);
+    results.height = Height{height, DataState::ok};
+    return true;
 }
 
 Results DecisionCore::on_check_request(const CheckRequest& request, Now now) {
-    const Results expired = with_check(expire(now));
+    Results results = with_check(settle_check(now));
     // 只跟等待中的確認比：比它小或相同（重送）的不取代它（05 的決定 O1）
-    if (check_ && request.request_id <= check_->request_id) {
-        return expired;
+    if (!check_ || request.request_id > check_->request_id) {
+        check_ = PendingCheck{request.request_id, now + std::chrono::milliseconds(config_.drop_check.max_wait_ms),
+                              frames_received_, {}};
     }
-    check_ = PendingCheck{request.request_id, now + std::chrono::milliseconds(config_.drop_check.max_wait_ms), {}};
-    return expired;
+    // 資料過期時馬上回（§5）
+    finish(now, results);
+    return results;
 }
 
 Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now) {
-    Results results = with_check(expire(now));
+    Results results = with_check(settle_check(now));
     // §8.8：先排除上一次推薦的點，再做前置檢查
     if (request.exclude_last && last_suggested_) {
         excluded_.push_back({*last_suggested_, *sim_time_ms_});
         last_suggested_.reset();
     }
-    forget_expired_exclusions();
-    results.drop_suggestion = suggest(request);
-    if (results.drop_suggestion->ok) {
-        last_suggested_ = WorldPoint{results.drop_suggestion->point->north_m, results.drop_suggestion->point->east_m};
-    }
+    // §8.1：用最新一幀，它不能用就等之後第一個能用的幀。最後一個能用的幀一定在請求之前收到，
+    // 所以最多等 data_max_age_ms 就會因為「連續沒有能用的幀」回 no_px4；
+    // 那時請求時的最新一幀還沒判出來的話再等它的結果。它被擠掉就改等擠掉它的那一幀，
+    // 所以最多等到請求後約 2 × interpolation_max_ms
+    pending_suggestion_ = PendingSuggestion{request, frames_received_};
+    finish(now, results);
     return results;
+}
+
+// 等待中的推薦：資料過期馬上回；最新一幀（或之後的幀）能用了就算
+std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
+    if (!pending_suggestion_) {
+        return std::nullopt;
+    }
+    const SuggestRequest request = pending_suggestion_->request;
+    std::optional<SuggestReason> reason;
+    switch (freshness(now)) {
+        case DataState::no_depth: reason = SuggestReason::no_depth; break;
+        case DataState::no_px4:
+            // §8.1：請求時的最新一幀還在等內插就等它的結果（最多到它收到後 interpolation_max_ms）。PX4 本身過期時不等
+            if (!px4_stale(now) && unresolved(pending_suggestion_->from)) {
+                return std::nullopt;
+            }
+            reason = SuggestReason::no_px4;
+            break;
+        case DataState::ok:
+            if (!latest_ || latest_->seq < pending_suggestion_->from) {
+                return std::nullopt;
+            }
+            break;
+    }
+    pending_suggestion_.reset();
+    if (reason) {
+        DropSuggestion result{request.request_id, last_frame_timestamp_, false, std::nullopt, reason, {}, {}};
+        result.counts = search::count_reasons({});
+        return result;
+    }
+    forget_expired_exclusions();
+    DropSuggestion result = suggest(request);
+    if (result.ok) {
+        last_suggested_ = WorldPoint{result.point->north_m, result.point->east_m};
+    }
+    return result;
+}
+
+bool DecisionCore::unresolved(std::uint64_t seq) const {
+    return (waiting_ && waiting_->seq == seq) || (queued_ && queued_->seq == seq);
+}
+
+void DecisionCore::see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms) {
+    if (previous && time_ms <= *previous - kRollbackMs) {
+        roll_back(time_ms);
+    }
+    previous = time_ms;
+}
+
+// §5 sim time 倒退：世界座標的原點可能已經改變，丟掉舊時間軸的東西。確認的期限不變。
+// 另一個來源的上一筆也改成這個時間：它接著送來的新時間軸不會再觸發一次，把剛收到的又清掉
+void DecisionCore::roll_back(std::int64_t time_ms) {
+    attitudes_.clear();
+    positions_.clear();
+    excluded_.clear();
+    last_suggested_.reset();
+    waiting_.reset();
+    queued_.reset();
+    latest_.reset();
+    if (check_) {
+        check_->frames.clear();
+    }
+    sim_time_ms_.reset();
+    depth_time_ = time_ms;
+    px4_time_ = time_ms;
 }
 
 void DecisionCore::see_sim_time(std::uint64_t time_ms) {
@@ -361,22 +522,14 @@ DecisionCore::WorldPoint DecisionCore::to_world(const Position& position, double
             position.east_m + sin_yaw * forward_m + cos_yaw * right_m};
 }
 
-// §8.2～8.6
+// §8.2～8.6：用 latest_（資料沒有過期）
 DropSuggestion DecisionCore::suggest(const SuggestRequest& request) const {
-    DropSuggestion result{request.request_id, last_frame_timestamp_, false, std::nullopt, std::nullopt, {}, {}};
+    DropSuggestion result{request.request_id, latest_->frame.timestamp_ms, false, std::nullopt, std::nullopt, {}, {}};
     const auto fail = [&](SuggestReason reason) {
         result.reason = reason;
         result.counts = search::count_reasons({});
         return result;
     };
-    // §8.2 第 1 步。最新一幀內插不到時 §5 是先等它或下一個能用的幀，最多 500 ms（08），現在直接回 no_px4
-    const DataState now_state = state();
-    if (now_state == DataState::no_depth) {
-        return fail(SuggestReason::no_depth);
-    }
-    if (now_state == DataState::no_px4 || !latest_) {
-        return fail(SuggestReason::no_px4);
-    }
     const Attitude& attitude = latest_->attitude;
     const Position& position = latest_->position;
     if (tilt_of(attitude) > config_.limits.max_tilt_deg * kDegree) {
@@ -467,10 +620,11 @@ bool DecisionCore::sees_zone_and_ring(double agl, const Attitude& attitude) cons
 }
 
 // 收進確認中的一幀；同一個 frame_id 只算一次。收滿時照 §7 合併
-std::optional<DropCheck> DecisionCore::collect(const DepthFrame& frame, std::optional<CheckReason> reason) {
-    if (!check_) {
+std::optional<DropCheck> DecisionCore::collect(const ArrivedFrame& arrived, std::optional<CheckReason> reason) {
+    if (!check_ || arrived.seq <= check_->after) {
         return std::nullopt;
     }
+    const DepthFrame& frame = arrived.frame;
     std::vector<FrameCheck>& frames = check_->frames;
     if (std::any_of(frames.begin(), frames.end(),
                     [&](const FrameCheck& f) { return f.frame_id == frame.frame_id; })) {
@@ -495,31 +649,62 @@ std::optional<DropCheck> DecisionCore::collect(const DepthFrame& frame, std::opt
     return result;
 }
 
-std::optional<DropCheck> DecisionCore::expire(Now now) {
-    if (!check_ || now < check_->deadline) {
+std::optional<DropCheck> DecisionCore::settle_check(Now now) {
+    if (!check_) {
         return std::nullopt;
     }
-    DropCheck result{check_->request_id, last_frame_timestamp_, false, CheckReason::no_depth,
-                     count_frame_reasons(check_->frames), check_->frames};
+    std::optional<CheckReason> reason;
+    switch (state(now)) {
+        case DataState::no_depth: reason = CheckReason::no_depth; break;
+        case DataState::no_px4: reason = CheckReason::no_px4; break;
+        case DataState::ok:
+            if (now >= check_->deadline) {
+                reason = CheckReason::no_depth;  // 期限到了還沒收滿（§7）
+            }
+            break;
+    }
+    if (!reason) {
+        return std::nullopt;
+    }
+    // counts 是已收的幀
+    DropCheck result{check_->request_id, last_frame_timestamp_, false, reason, count_frame_reasons(check_->frames),
+                     check_->frames};
     check_.reset();
     return result;
 }
 
 Results DecisionCore::on_tick(Now now) {
-    std::optional<DropCheck> expired = expire(now);
-    const DataState now_state = state();
+    Results results = with_check(settle_check(now));
+    finish(now, results);
+    const DataState now_state = state(now);
     if (now_state != DataState::ok) {
-        return with_height({std::nullopt, now_state}, expired);
+        results.height = Height{std::nullopt, now_state};
     }
-    return with_check(expired);
+    return results;
 }
 
 // 依序 no_depth → no_px4 → ok（§9.2 heartbeat）
-DataState DecisionCore::state() const {
-    if (!depth_seen_) {
+DataState DecisionCore::state(Now now) const {
+    const DataState age = freshness(now);
+    if (age == DataState::ok && unusable_ == Unusable::failed) {
+        return DataState::no_px4;
+    }
+    return age;
+}
+
+bool DecisionCore::px4_stale(Now now) const { return stale(attitude_at_, now) || stale(position_at_, now); }
+
+bool DecisionCore::stale(const std::optional<Now>& at, Now now) const {
+    return !at || now - *at > std::chrono::milliseconds(config_.timing.data_max_age_ms);
+}
+
+DataState DecisionCore::freshness(Now now) const {
+    if (stale(depth_at_, now)) {
         return DataState::no_depth;
     }
-    if (attitudes_.empty() || positions_.empty()) {
+    // 連續 data_max_age_ms 沒有能用的幀（§5 第 2 步）：這段時間收到的幀真的判成不能用才算。
+    // 只是沒收到幀是深度的問題，還在等內插的幀不算（推薦另外等請求時的最新一幀，見 settle_suggestion）
+    if (px4_stale(now) || (unusable_ != Unusable::none && stale(usable_at_, now))) {
         return DataState::no_px4;
     }
     return DataState::ok;

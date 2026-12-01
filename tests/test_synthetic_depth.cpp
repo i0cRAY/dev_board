@@ -6,9 +6,11 @@
 #include <vector>
 
 #include "synthetic/synthetic_depth.h"
+#include "test_support.h"
 
 using namespace dev_board;
 using namespace dev_board::synthetic;
+using test_support::hover;
 
 namespace {
 
@@ -23,12 +25,6 @@ Config::Camera camera() {
     c.far_m = 20.0;
     c.t_cam = {0.0, 0.0, 0.0};
     return c;
-}
-
-Pose at_height(double height_m) {
-    Pose pose;
-    pose.down_m = -height_m;
-    return pose;
 }
 
 int pixel(const std::vector<std::uint16_t>& frame, int u, int v) {
@@ -58,15 +54,15 @@ void check_center(const std::vector<std::uint16_t>& frame, int mm) {
 }  // namespace
 
 TEST_CASE("synthetic: level flat ground has the same z-depth everywhere") {
-    const auto frame = synthesize_depth({}, camera(), at_height(5.0));
+    const auto frame = synthesize_depth({}, camera(), hover(5.0));
     REQUIRE(frame.size() == 160 * 120);
     CHECK(all_equal(frame, 5000));
 }
 
 TEST_CASE("synthetic: ground beyond far is 0") {
-    CHECK(all_equal(synthesize_depth({}, camera(), at_height(20.0)), 20000));
-    CHECK(all_equal(synthesize_depth({}, camera(), at_height(20.1)), 0));
-    CHECK(all_equal(synthesize_depth({}, camera(), at_height(25.0)), 0));
+    CHECK(all_equal(synthesize_depth({}, camera(), hover(20.0)), 20000));
+    CHECK(all_equal(synthesize_depth({}, camera(), hover(20.1)), 0));
+    CHECK(all_equal(synthesize_depth({}, camera(), hover(25.0)), 0));
 }
 
 // 深度 4 m 時 1 m 對到 84.3 個原始像素。凸起的頂面剛好蓋到 102.25 或 102.75 個原始像素：
@@ -78,7 +74,7 @@ TEST_CASE("synthetic: pixel centres are at u+0.5, v+0.5; image up is the nose, r
     const auto frame_with = [](Footprint footprint) {
         Scene scene;
         scene.blocks = {{footprint, 1.0}};
-        return synthesize_depth(scene, camera(), at_height(5.0));
+        return synthesize_depth(scene, camera(), hover(5.0));
     };
     // 蓋到的那一邊看到頂面，其他三邊沒蓋到
     const auto north = frame_with({-missed, covered, -missed, missed});
@@ -103,7 +99,7 @@ TEST_CASE("synthetic: pixel centres are at u+0.5, v+0.5; image up is the nose, r
 TEST_CASE("synthetic: position moves the camera over the scene") {
     Scene scene;
     scene.blocks = {{square_at(3.0, -7.0, 0.3), 1.0}};
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     pose.north_m = 3.0;
     pose.east_m = -7.0;
     check_center(synthesize_depth(scene, camera(), pose), 4000);
@@ -114,7 +110,7 @@ TEST_CASE("synthetic: position moves the camera over the scene") {
 // 頂面在相機下方 5 m。傾斜 30° 時光軸打在 5·tan30° = 2.887 m 外，深度 5/cos30° = 5.774 m；
 // 沒打到凸起的話會是 6.93 m
 TEST_CASE("synthetic: tilt points the optical axis where expected") {
-    Pose pose = at_height(6.0);
+    Pose pose = hover(6.0);
     double north = 0.0;
     double east = 0.0;
     int mm = 5774;
@@ -152,7 +148,7 @@ TEST_CASE("synthetic: tilt points the optical axis where expected") {
 TEST_CASE("synthetic: yaw turns the image: what is east appears ahead when heading east") {
     Scene scene;
     scene.blocks = {{square_at(0.0, 2.0, 0.2), 1.0}};
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     pose.yaw = 90 * kDegree;
     const auto frame = synthesize_depth(scene, camera(), pose);
     CHECK(pixel(frame, 80, 60 - 42) == 4000);  // 2 m ÷ 4 m × 84.3 = 42 個像素
@@ -161,7 +157,7 @@ TEST_CASE("synthetic: yaw turns the image: what is east appears ahead when headi
 
 // roll 10° 的平地：depth = 5 / (x·sin10° + cos10°)，x 是像素中心的 (u+0.5−cx)/fx
 TEST_CASE("synthetic: tilted flat ground is nearer on the lower side") {
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     pose.roll = 10 * kDegree;
     const auto frame = synthesize_depth({}, camera(), pose);
     CHECK(pixel(frame, 120, 60) == 4682);
@@ -169,7 +165,7 @@ TEST_CASE("synthetic: tilted flat ground is nearer on the lower side") {
 }
 
 TEST_CASE("synthetic: pixels looking above the horizon are 0") {
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     pose.pitch = 80 * kDegree;
     const auto frame = synthesize_depth({}, camera(), pose);
     CHECK(pixel(frame, 80, 0) == 0);
@@ -179,7 +175,7 @@ TEST_CASE("synthetic: pixels looking above the horizon are 0") {
 TEST_CASE("synthetic: a tall block is seen above the horizon") {
     Scene scene;
     scene.blocks = {{{5.0, 6.0, -5.0, 5.0}, 30.0}};
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     pose.pitch = 80 * kDegree;
     const auto frame = synthesize_depth(scene, camera(), pose);
     CHECK(pixel(frame, 80, 30) == 4783);  // 牆在 5 m 外：5 / (sin80° + cos80°·117.5/337.2)
@@ -189,11 +185,11 @@ TEST_CASE("synthetic: blocks behind the camera and around it") {
     Scene scene;
     SUBCASE("a tall block to the south does not hide the ground to the north") {
         scene.blocks = {{{-3.0, -2.0, -1.0, 1.0}, 20.0}};
-        CHECK(pixel(synthesize_depth(scene, camera(), at_height(5.0)), 80, 20) == 5000);
+        CHECK(pixel(synthesize_depth(scene, camera(), hover(5.0)), 80, 20) == 5000);
     }
     SUBCASE("a camera inside a block sees nothing") {
         scene.blocks = {{square_at(0.0, 0.0, 1.0), 6.0}};
-        CHECK(all_equal(synthesize_depth(scene, camera(), at_height(5.0)), 0));
+        CHECK(all_equal(synthesize_depth(scene, camera(), hover(5.0)), 0));
     }
 }
 
@@ -203,7 +199,7 @@ TEST_CASE("synthetic: rays parallel to the sides of blocks and pits") {
     c.rgb = {9, 9, 10.0, 10.0, 4.5, 4.5};
     c.depth = c.rgb;
     Scene scene;
-    const auto center = [&] { return synthesize_depth(scene, c, at_height(5.0))[4 * 9 + 4]; };
+    const auto center = [&] { return synthesize_depth(scene, c, hover(5.0))[4 * 9 + 4]; };
     SUBCASE("block underneath") {
         scene.blocks = {{square_at(0.0, 0.0, 1.0), 1.0}};
         CHECK(center() == 4000);
@@ -239,7 +235,7 @@ TEST_CASE("synthetic: rays parallel to the sides of blocks and pits") {
 TEST_CASE("synthetic: t_cam is rotated with the body") {
     Config::Camera c = camera();
     Scene scene;
-    Pose pose = at_height(5.0);
+    Pose pose = hover(5.0);
     SUBCASE("level: lower camera, and right is south when heading east") {
         c.t_cam = {0.0, 2.0, 0.3};
         pose.yaw = 90 * kDegree;
@@ -262,20 +258,20 @@ TEST_CASE("synthetic: sloped ground") {
     Scene scene;
     SUBCASE("rising north") {
         scene.rise_per_north = std::tan(10 * kDegree);
-        const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+        const auto frame = synthesize_depth(scene, camera(), hover(5.0));
         CHECK(pixel(frame, 80, 20) == 4620);  // 5 / (1 + tan10°·157.5/337.2)
         CHECK(pixel(frame, 80, 99) == 5452);
     }
     SUBCASE("rising east") {
         scene.rise_per_east = std::tan(10 * kDegree);
-        const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+        const auto frame = synthesize_depth(scene, camera(), hover(5.0));
         CHECK(pixel(frame, 119, 60) == 4620);
         CHECK(pixel(frame, 40, 60) == 5452);
     }
     SUBCASE("ground passes through the world origin") {
         scene.rise_per_north = 0.1;
         scene.rise_per_east = 0.2;
-        Pose pose = at_height(5.0);
+        Pose pose = hover(5.0);
         pose.north_m = 4.0;   // 地面高 0.4 m
         pose.east_m = -2.0;   // 地面低 0.4 m，抵銷
         check_center(synthesize_depth(scene, camera(), pose), 5000);
@@ -284,7 +280,7 @@ TEST_CASE("synthetic: sloped ground") {
     }
     SUBCASE("block tops and pit floors follow the ground") {
         scene.rise_per_north = 0.1;
-        Pose pose = at_height(5.0);
+        Pose pose = hover(5.0);
         pose.north_m = 10.0;  // 地面高 1 m
         scene.blocks = {{square_at(10.0, 0.0, 0.5), 0.5}};
         check_center(synthesize_depth(scene, camera(), pose), 3500);
@@ -297,7 +293,7 @@ TEST_CASE("synthetic: sloped ground") {
 TEST_CASE("synthetic: block top and side") {
     Scene scene;
     scene.blocks = {{{-1.0, 1.0, 1.0, 2.0}, 2.0}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 80, 60) == 5000);
     CHECK(pixel(frame, 101, 60) == 3944);  // 側面在東 1 m：depth = 337.2 / 85.5
     CHECK(pixel(frame, 120, 60) == 3000);  // 頂面
@@ -308,16 +304,16 @@ TEST_CASE("synthetic: block top and side") {
 TEST_CASE("synthetic: the nearest of several blocks is seen") {
     Scene scene;
     scene.blocks = {{square_at(0.0, 0.0, 0.2), 2.0}, {square_at(0.0, 0.0, 1.0), 1.0}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     check_center(frame, 3000);
     std::reverse(scene.blocks.begin(), scene.blocks.end());
-    CHECK(synthesize_depth(scene, camera(), at_height(5.0)) == frame);
+    CHECK(synthesize_depth(scene, camera(), hover(5.0)) == frame);
 }
 
 TEST_CASE("synthetic: pit floor and wall") {
     Scene scene;
     scene.pits = {{square_at(0.0, 0.0, 1.0), 1.0}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 80, 60) == 6000);
     CHECK(pixel(frame, 95, 60) == 5483);  // 壁在東 1 m：depth = 337.2 / 61.5
     CHECK(pixel(frame, 64, 60) == 5483);
@@ -329,7 +325,7 @@ TEST_CASE("synthetic: pit floor and wall") {
 TEST_CASE("synthetic: ground hides a pit that lies further along the ray") {
     Scene scene;
     scene.pits = {{{-1.0, 1.0, 1.0, 2.0}, 1.0}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 95, 60) == 5000);  // 打到東 0.9 m 的地面
     CHECK(pixel(frame, 100, 60) == 6000);
 }
@@ -342,7 +338,7 @@ TEST_CASE("synthetic: no wall between touching or overlapping pits") {
     SUBCASE("three in a row, middle one last") {
         scene.pits = {{{-1, 1, -1, 0.95}, 1.0}, {{-1, 1, 1.02, 2}, 1.0}, {{-1, 1, 0.95, 1.02}, 1.0}};
     }
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 95, 60) == 6000);  // 只有一個坑時這裡是壁
 }
 
@@ -352,13 +348,13 @@ TEST_CASE("synthetic: no wall between touching pits whose edges differ by a roun
     REQUIRE(edge != 0.3);
     SUBCASE("in order") { scene.pits = {{{-1, 1, -1, 0.3}, 1.0}, {{-1, 1, edge, 2}, 1.0}}; }
     SUBCASE("other way round") { scene.pits = {{{-1, 1, edge, 2}, 1.0}, {{-1, 1, -1, 0.3}, 1.0}}; }
-    CHECK(pixel(synthesize_depth(scene, camera(), at_height(5.0)), 84, 60) == 6000);
+    CHECK(pixel(synthesize_depth(scene, camera(), hover(5.0)), 84, 60) == 6000);
 }
 
 TEST_CASE("synthetic: a deeper pit next to a shallow one has a wall up to the shallow floor") {
     Scene scene;
     scene.pits = {{{-1, 1, -1, 1}, 1.0}, {{-1, 1, 1, 2}, 0.3}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 95, 60) == 5483);   // 深坑的壁
     CHECK(pixel(frame, 100, 60) == 5300);  // 淺坑底
 }
@@ -367,7 +363,7 @@ TEST_CASE("synthetic: a block inside a pit stands on the pit floor") {
     Scene scene;
     scene.pits = {{square_at(0.0, 0.0, 1.0), 1.0}};
     scene.blocks = {{{-0.5, 0.5, 0.5, 0.8}, 0.2}};
-    const auto frame = synthesize_depth(scene, camera(), at_height(5.0));
+    const auto frame = synthesize_depth(scene, camera(), hover(5.0));
     CHECK(pixel(frame, 80, 60) == 6000);
     CHECK(pixel(frame, 87, 60) == 5715);  // 地面以下的側面：depth = 0.5 × 337.2 / 29.5
 }
@@ -377,7 +373,7 @@ TEST_CASE("synthetic: noise is repeatable, and added before downsampling") {
         Options options;
         options.noise_stddev_m = stddev;
         options.seed = seed;
-        return synthesize_depth({}, camera(), at_height(5.0), options);
+        return synthesize_depth({}, camera(), hover(5.0), options);
     };
     const auto frame = noisy(0.02, 1);
     CHECK(frame == noisy(0.02, 1));
@@ -401,7 +397,7 @@ TEST_CASE("synthetic: noise is repeatable, and added before downsampling") {
 TEST_CASE("synthetic: chosen regions become 0") {
     Options options;
     options.invalid = {{10, 20, 3, 2}, {159, 119, 1, 1}};
-    const auto frame = synthesize_depth({}, camera(), at_height(5.0), options);
+    const auto frame = synthesize_depth({}, camera(), hover(5.0), options);
     for (int v = 0; v < 120; ++v) {
         for (int u = 0; u < 160; ++u) {
             const bool cleared = (u >= 10 && u < 13 && v >= 20 && v < 22) || (u == 159 && v == 119);
@@ -417,7 +413,7 @@ TEST_CASE("synthetic: chosen regions become 0") {
 TEST_CASE("synthetic: follows the camera sizes in the config") {
     Config::Camera c = camera();
     c.depth = {320, 240, 168.6048, 168.6048, 160.0, 120.0};
-    const auto frame = synthesize_depth({}, c, at_height(5.0));
+    const auto frame = synthesize_depth({}, c, hover(5.0));
     CHECK(frame.size() == 320 * 240);
     CHECK(all_equal(frame, 5000));
 }
@@ -429,7 +425,7 @@ TEST_CASE("synthetic: uses fx, fy, cx and cy separately") {
     c.depth = {160, 120, 100.0, 75.0, 62.5, 65.0};
     Scene scene;
     scene.blocks = {{square_at(1.0, 1.2, 0.2), 1.0}};
-    const auto frame = synthesize_depth(scene, c, at_height(5.0));
+    const auto frame = synthesize_depth(scene, c, hover(5.0));
     CHECK(pixel(frame, 92, 46) == 4000);
     // 頂面是 u 350～390、v 170～200，這些在它外面
     CHECK(pixel(frame, 92, 41) == 5000);
@@ -442,7 +438,7 @@ TEST_CASE("synthetic: uses near and far from the config") {
     const auto run = [&c](double near_m, double far_m, double height_m) {
         c.near_m = near_m;
         c.far_m = far_m;
-        return synthesize_depth({}, c, at_height(height_m));
+        return synthesize_depth({}, c, hover(height_m));
     };
     CHECK(all_equal(run(4.5, 5.5, 5.0), 5000));
     CHECK(all_equal(run(5.5, 20.0, 5.0), 0));
@@ -458,13 +454,13 @@ TEST_CASE("synthetic: rejects scenes and poses that make no sense") {
     const auto with_pit = [](Footprint f, double depth) { Scene s; s.pits = {{f, depth}}; return s; };
     const auto with_invalid = [](PixelRect rect) { Options o; o.invalid = {rect}; return o; };
     const Footprint ok{-1, 1, -1, 1};
-    const Pose pose = at_height(5.0);
+    const Pose pose = hover(5.0);
 
     CHECK_NOTHROW(run(with_block(ok, 1.0), pose, with_invalid({0, 0, 160, 120})));
     CHECK_NOTHROW(run(with_pit(ok, 1.0), pose, {}));
-    CHECK_THROWS_AS(run({}, at_height(0.0), {}), std::invalid_argument);
-    CHECK_THROWS_AS(run({}, at_height(-1.0), {}), std::invalid_argument);
-    CHECK_THROWS_AS(run({}, at_height(std::nan("")), {}), std::invalid_argument);
+    CHECK_THROWS_AS(run({}, hover(0.0), {}), std::invalid_argument);
+    CHECK_THROWS_AS(run({}, hover(-1.0), {}), std::invalid_argument);
+    CHECK_THROWS_AS(run({}, hover(std::nan("")), {}), std::invalid_argument);
     CHECK_THROWS_AS(run(with_block(ok, 0.0), pose, {}), std::invalid_argument);
     CHECK_THROWS_AS(run(with_pit(ok, -1.0), pose, {}), std::invalid_argument);
     CHECK_THROWS_AS(run(with_block({1, -1, -1, 1}, 1.0), pose, {}), std::invalid_argument);

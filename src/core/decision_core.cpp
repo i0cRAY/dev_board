@@ -359,7 +359,7 @@ bool DecisionCore::resolve(Now now, Results& results) {
     if (attitude.fit == Fit::wait || position.fit == Fit::wait) {
         return false;
     }
-    if (stale(attitude_at_, now) || stale(position_at_, now)) {
+    if (px4_stale(now)) {
         results.height = Height{std::nullopt, DataState::no_px4};
         return true;
     }
@@ -419,7 +419,8 @@ Results DecisionCore::on_suggest_request(const SuggestRequest& request, Now now)
         last_suggested_.reset();
     }
     // §8.1：用最新一幀，它不能用就等之後第一個能用的幀。最後一個能用的幀一定在請求之前收到，
-    // 所以最多等 data_max_age_ms 就會因為「連續沒有能用的幀」回 no_px4
+    // 所以最多等 data_max_age_ms 就會因為「連續沒有能用的幀」回 no_px4；
+    // 那時請求時的最新一幀還沒判出來的話再等它的結果（最多 interpolation_max_ms）
     pending_suggestion_ = PendingSuggestion{request, frames_received_};
     finish(now, results);
     return results;
@@ -436,7 +437,7 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
         case DataState::no_depth: reason = SuggestReason::no_depth; break;
         case DataState::no_px4:
             // §8.1：請求時的最新一幀還在等內插就等它的結果（最多 interpolation_max_ms）。PX4 本身過期時不等
-            if (!stale(attitude_at_, now) && !stale(position_at_, now) && pending(pending_suggestion_->from)) {
+            if (!px4_stale(now) && unresolved(pending_suggestion_->from)) {
                 return std::nullopt;
             }
             reason = SuggestReason::no_px4;
@@ -461,8 +462,7 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
     return result;
 }
 
-// 第 seq 個收到的幀還在等內插、或排在等待中的幀後面
-bool DecisionCore::pending(std::uint64_t seq) const {
+bool DecisionCore::unresolved(std::uint64_t seq) const {
     return (waiting_ && waiting_->seq == seq) || (queued_ && queued_->seq == seq);
 }
 
@@ -686,6 +686,8 @@ DataState DecisionCore::state(Now now) const {
     return age;
 }
 
+bool DecisionCore::px4_stale(Now now) const { return stale(attitude_at_, now) || stale(position_at_, now); }
+
 bool DecisionCore::stale(const std::optional<Now>& at, Now now) const {
     return !at || now - *at > std::chrono::milliseconds(config_.timing.data_max_age_ms);
 }
@@ -696,7 +698,7 @@ DataState DecisionCore::freshness(Now now) const {
     }
     // 連續 data_max_age_ms 沒有能用的幀（§5 第 2 步）：這段時間收到的幀真的判成不能用才算。
     // 只是沒收到幀是深度的問題，還在等內插的幀不算（推薦另外等請求時的最新一幀，見 settle_suggestion）
-    if (stale(attitude_at_, now) || stale(position_at_, now) || (unusable_ != Unusable::none && stale(usable_at_, now))) {
+    if (px4_stale(now) || (unusable_ != Unusable::none && stale(usable_at_, now))) {
         return DataState::no_px4;
     }
     return DataState::ok;

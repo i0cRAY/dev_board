@@ -172,7 +172,10 @@ private:
     DropSuggestion suggest(const SuggestRequest& request) const;
     // 等待中的推薦有結果了就回傳
     std::optional<DropSuggestion> settle_suggestion(Now now);
-    bool pending(std::uint64_t seq) const;
+    // 第 seq 個收到的幀還沒判出能不能用：在等內插、或排在等待中的幀後面
+    bool unresolved(std::uint64_t seq) const;
+    // 姿態或位置最後收到超過 timing.data_max_age_ms
+    bool px4_stale(Now now) const;
     // 每個事件的最後：處理等待內插的幀，再看確認和推薦有沒有結果
     void finish(Now now, Results& results);
     // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）。最近處理完的幀內插不到也是 no_px4

@@ -269,10 +269,29 @@ TEST_CASE("interpolation: PX4 samples more than 100 ms apart around the frame ar
 TEST_CASE("stale: PX4 time 2 s off from depth is no_px4") {
     const Config config = load_config(kConfigPath);
     Link link(config);
-    SUBCASE("PX4 ahead") { link.set_px4_offset(2000); }
-    SUBCASE("PX4 behind") { link.set_px4_offset(-2000); }
+    SUBCASE("PX4 ahead") {
+        link.set_px4_offset(2000);
+        link.run(2000, 2600);
+        all_report(link, 2600, "no_px4");
+    }
+    SUBCASE("PX4 behind") {
+        link.set_px4_offset(-2000);
+        link.run(2000, 2600);
+        link.tick(2700);  // 最新一幀（2600）等滿 100 ms，內插不到
+        all_report(link, 2700, "no_px4");
+    }
+}
+
+// §8.1：最新一幀還在等內插時推薦等它的結果，它內插不到才回 no_px4
+TEST_CASE("suggest waits: when PX4 is 2 s behind, the answer comes once the newest frame fails") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.set_px4_offset(-2000);
     link.run(2000, 2600);
-    all_report(link, 2600, "no_px4");
+    CHECK_FALSE(link.suggest(2600).drop_suggestion.has_value());
+    const Results results = link.tick(2700);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(name(results.drop_suggestion->reason) == "no_px4");
 }
 
 // 每一幀都被丟掉時，從第一幀算起超過 500 ms 才是 no_px4
@@ -709,4 +728,40 @@ TEST_CASE("stale: a usable frame clears earlier unusable ones") {
     link.run(1300, 1600, false);  // 深度停在 1200 ms，PX4 照常
     link.frame(1650, 1650);       // 等 PX4 的後一筆
     CHECK_FALSE(link.tick(1701).height.has_value());
+}
+
+// §8.1：請求時的最新一幀還在等內插就等它的結果。之前有一幀被丟掉、深度又停了一陣子，
+// 離最後一個能用的幀超過 500 ms 時也一樣
+TEST_CASE("suggest waits: the newest frame waiting for PX4 is waited for even after 500 ms without a usable frame") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 1400, false);  // 深度停在 1000 ms，PX4 照常
+    link.frame(300, 1410);        // 亂序的舊幀，比 PX4 緩衝早，丟掉
+    link.px4(1500, 1500);
+    link.frame(1510, 1510);  // 等 PX4 的後一筆
+    CHECK_FALSE(link.suggest(1511).drop_suggestion.has_value());
+    link.attitude(1600, 1560);
+    const Results results = link.position(1600, 1560);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1510);
+}
+
+// 同上，請求時的最新一幀排在等待中的幀後面：也等它
+TEST_CASE("suggest waits: the newest frame queued behind a waiting one is waited for too") {
+    const Config config = load_config(kConfigPath);
+    Link link(config);
+    link.run(0, 1000);
+    link.run(1100, 1400, false);  // 深度停在 1000 ms，PX4 照常
+    link.frame(300, 1410);        // 亂序的舊幀，比 PX4 緩衝早，丟掉
+    link.px4(1500, 1500);
+    link.frame(1505, 1505);  // 等 PX4 的後一筆
+    link.frame(1508, 1508);  // 排在它後面
+    CHECK_FALSE(link.suggest(1511).drop_suggestion.has_value());
+    link.attitude(1600, 1560);
+    const Results results = link.position(1600, 1560);
+    REQUIRE(results.drop_suggestion.has_value());
+    CHECK(results.drop_suggestion->ok);
+    CHECK(results.drop_suggestion->frame_timestamp == 1508);
 }

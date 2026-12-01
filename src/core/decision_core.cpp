@@ -434,7 +434,13 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
     std::optional<SuggestReason> reason;
     switch (freshness(now)) {
         case DataState::no_depth: reason = SuggestReason::no_depth; break;
-        case DataState::no_px4: reason = SuggestReason::no_px4; break;
+        case DataState::no_px4:
+            // §8.1：請求時的最新一幀還在等內插就等它的結果（最多 interpolation_max_ms）。PX4 本身過期時不等
+            if (!stale(attitude_at_, now) && !stale(position_at_, now) && pending(pending_suggestion_->from)) {
+                return std::nullopt;
+            }
+            reason = SuggestReason::no_px4;
+            break;
         case DataState::ok:
             if (!latest_ || latest_->seq < pending_suggestion_->from) {
                 return std::nullopt;
@@ -453,6 +459,11 @@ std::optional<DropSuggestion> DecisionCore::settle_suggestion(Now now) {
         last_suggested_ = WorldPoint{result.point->north_m, result.point->east_m};
     }
     return result;
+}
+
+// 第 seq 個收到的幀還在等內插、或排在等待中的幀後面
+bool DecisionCore::pending(std::uint64_t seq) const {
+    return (waiting_ && waiting_->seq == seq) || (queued_ && queued_->seq == seq);
 }
 
 void DecisionCore::see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms) {
@@ -684,7 +695,7 @@ DataState DecisionCore::freshness(Now now) const {
         return DataState::no_depth;
     }
     // 連續 data_max_age_ms 沒有能用的幀（§5 第 2 步）：這段時間收到的幀真的判成不能用才算。
-    // 只是沒收到幀是深度的問題，還在等內插的幀要等它的結果（§8.1）
+    // 只是沒收到幀是深度的問題，還在等內插的幀不算（推薦另外等請求時的最新一幀，見 settle_suggestion）
     if (stale(attitude_at_, now) || stale(position_at_, now) || (unusable_ != Unusable::none && stale(usable_at_, now))) {
         return DataState::no_px4;
     }

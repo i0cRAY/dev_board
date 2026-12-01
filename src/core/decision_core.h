@@ -152,7 +152,8 @@ public:
     Results on_check_request(const CheckRequest& request, Now now);
     // 推薦投放點：用最新一幀找最近、而且周圍也合格、不在排除清單裡的位置（§8）。
     // 最新一幀還在等內插、或不能用時，等之後第一個能用的幀（不退回更舊的幀），結果在之後的事件回；
-    // 超過 timing.data_max_age_ms 沒有能用的幀就回 no_px4。等待中又收到推薦請求時只回新的那一個。
+    // 超過 timing.data_max_age_ms 沒有能用的幀就回 no_px4，但請求時的最新一幀還在等內插時先等它的結果（§8.1）。
+    // 等待中又收到推薦請求時只回新的那一個。
     // exclude_last 先排除上一次推薦的點再做前置檢查；重送同一個 request_id 也會再排除，去重由呼叫端（M2）負責
     Results on_suggest_request(const SuggestRequest& request, Now now);
     // 時間前進。資料狀態不是 ok 時回傳空的高度（§9.2 heartbeat 的 state 同這個）
@@ -171,6 +172,7 @@ private:
     DropSuggestion suggest(const SuggestRequest& request) const;
     // 等待中的推薦有結果了就回傳
     std::optional<DropSuggestion> settle_suggestion(Now now);
+    bool pending(std::uint64_t seq) const;
     // 每個事件的最後：處理等待內插的幀，再看確認和推薦有沒有結果
     void finish(Now now, Results& results);
     // 依序 no_depth → no_px4 → ok（§5「資料過期」、§9.2 heartbeat）。最近處理完的幀內插不到也是 no_px4

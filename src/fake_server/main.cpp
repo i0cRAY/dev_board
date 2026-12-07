@@ -1,4 +1,5 @@
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -22,6 +23,9 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// 等收資料時最多等多久就回頭看要不要結束：Ctrl-C 剛好落在處理訊息的空檔時，也不會卡在收資料上
+constexpr int kStopCheckPeriodMs = 200;
 
 // 一個 datagram 最多 1200 bytes（§9.1），收的緩衝留大一點，太長的照樣收進來再由解碼擋掉
 constexpr std::size_t kReceiveBufferBytes = 2048;
@@ -61,8 +65,16 @@ public:
     BoardSocket(const BoardSocket&) = delete;
     BoardSocket& operator=(const BoardSocket&) = delete;
 
-    // 收一個 datagram；被訊號中斷時回空的
+    // 收一個 datagram；kStopCheckPeriodMs 內沒有資料、或被訊號中斷時回空的
     std::optional<dev_board::link::Datagram> receive() const {
+        pollfd ready{fd_, POLLIN, 0};
+        const int count = poll(&ready, 1, kStopCheckPeriodMs);
+        if (count <= 0) {
+            if (count < 0 && errno != EINTR) {
+                std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
+            }
+            return std::nullopt;
+        }
         dev_board::link::Datagram buffer(kReceiveBufferBytes);
         const ssize_t size = recv(fd_, buffer.data(), buffer.size(), 0);
         if (size < 0) {
@@ -127,6 +139,10 @@ void run(const dev_board::Config& config, const std::string& log_path) {
         std::printf("[%8.3f s] %s\n", elapsed_s, line.c_str());
         std::fflush(stdout);
         log << line << '\n' << std::flush;
+        if (!log) {
+            // 檔案是拿來逐筆比對的（M2 spec user story 14），少寫了就不能當紀錄用：停下來報錯
+            throw std::runtime_error("cannot write " + log_path);
+        }
     }
 }
 

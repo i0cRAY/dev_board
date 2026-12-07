@@ -24,7 +24,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // M2 spec「模組」：每 50 ms 時間前進一次
-constexpr std::chrono::milliseconds kTickPeriod{50};
+constexpr std::chrono::milliseconds kTickPeriodMs{50};
 
 volatile std::sig_atomic_t g_stop = 0;
 
@@ -83,7 +83,7 @@ void run(const dev_board::Config& config) {
     dev_board::link::BoardLink board(config, session_id);
     // 核心要求至少每 timing.interpolation_max_ms 時間前進一次（decision_core.h），設得比 50 ms 小時照它
     const Clock::duration tick_period =
-        std::min<Clock::duration>(kTickPeriod, std::chrono::milliseconds(config.timing.interpolation_max_ms));
+        std::min<Clock::duration>(kTickPeriodMs, std::chrono::milliseconds(config.timing.interpolation_max_ms));
     std::printf("session_id %u, sending to server %s:%d\n", session_id, config.network.server_host.c_str(),
                 config.network.server_port);
     std::fflush(stdout);

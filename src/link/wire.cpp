@@ -1,6 +1,5 @@
 #include "link/wire.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -23,10 +22,6 @@ enum class MessageType : std::uint8_t {
     drop_check = 6,
     heartbeat = 7,
 };
-
-// DataState ↔ 線上代碼只寫在這裡（CODING_STANDARDS G-3），編碼、解碼都查它：
-// 代碼 = 在陣列裡的索引 = decision_core.h 的宣告順序（暫定編碼）
-constexpr std::array<DataState, 3> kDataStateCodes{DataState::ok, DataState::no_depth, DataState::no_px4};
 
 // type u8、session_id u32、seq u32、timestamp（旗標 u8＋u64）
 constexpr std::size_t kEnvelopeBytes = 1 + 4 + 4 + 1 + 8;
@@ -100,20 +95,26 @@ private:
     bool valid_ = true;
 };
 
-std::uint8_t code(DataState state) {
-    std::uint8_t index = 0;
-    while (kDataStateCodes[index] != state) {
-        ++index;
+// DataState ↔ 線上代碼只寫在這個 switch（CODING_STANDARDS G-3），編碼、解碼都查它。
+// 代碼照 decision_core.h 的宣告順序從 0 排（暫定編碼）。switch 不寫 default，enum 加了成員時
+// -Wswitch 會指出這裡要改（G-5）。不是 enum 成員的值（從整數硬轉過來的）回空的
+std::optional<std::uint8_t> code(DataState state) {
+    switch (state) {
+        case DataState::ok: return 0;
+        case DataState::no_depth: return 1;
+        case DataState::no_px4: return 2;
     }
-    return index;
+    return std::nullopt;
 }
 
-// 不認得的代碼回空的：先擋掉再轉成 enum
-std::optional<DataState> data_state(std::uint8_t code) {
-    if (code >= kDataStateCodes.size()) {
+// 不認得的代碼回空的：先擋掉再當成 enum 用。代碼就是宣告順序，所以先轉成 enum 的值，
+// 再用 code() 確認它是成員、而且代碼對得上（enum class 的底層型別是 int，0～255 都能轉）
+std::optional<DataState> data_state(std::uint8_t wire_code) {
+    const auto candidate = static_cast<DataState>(wire_code);
+    if (code(candidate) != wire_code) {
         return std::nullopt;
     }
-    return kDataStateCodes[code];
+    return candidate;
 }
 
 void write_envelope(Writer& writer, MessageType type, const Envelope& envelope) {
@@ -129,7 +130,7 @@ Datagram encode(const BoardMessage& message) {
     const auto& heartbeat = std::get<Heartbeat>(message.payload);
     Writer writer(kHeartbeatBytes);
     write_envelope(writer, MessageType::heartbeat, message.envelope);
-    writer.u8(code(heartbeat.state));
+    writer.u8(*code(heartbeat.state));  // DataState 的成員一定有代碼
     writer.u16(heartbeat.fps);
     return writer.take();
 }

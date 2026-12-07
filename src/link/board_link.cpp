@@ -9,7 +9,7 @@ namespace dev_board::link {
 namespace {
 
 // §9.2 heartbeat 1 Hz
-constexpr std::chrono::milliseconds kHeartbeatPeriod{1000};
+constexpr std::chrono::milliseconds kHeartbeatPeriodMs{1000};
 
 }  // namespace
 
@@ -22,9 +22,9 @@ std::vector<Datagram> BoardLink::on_tick(Now now) {
     }
     // 從上一次排定的時間往後排：時間前進每次晚一點時，間隔不會跟著變長。
     // 時間前進中斷超過一個週期時從現在重排，不補送
-    next_heartbeat_ = next_heartbeat_ ? *next_heartbeat_ + kHeartbeatPeriod : now + kHeartbeatPeriod;
+    next_heartbeat_ = next_heartbeat_ ? *next_heartbeat_ + kHeartbeatPeriodMs : now + kHeartbeatPeriodMs;
     if (*next_heartbeat_ <= now) {
-        next_heartbeat_ = now + kHeartbeatPeriod;
+        next_heartbeat_ = now + kHeartbeatPeriodMs;
     }
     // §9.2 heartbeat 的 state：核心在狀態不是 ok 時一定回 Height{null, state}，沒回高度就是 ok（decision_core.h）
     const DataState state = results.height ? results.height->state : DataState::ok;

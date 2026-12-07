@@ -2,7 +2,7 @@
 
 > 合併自 `dev_board.md` 與 `ground_safety_algorithm.md`（2026-11-22～23 討論）。兩份衝突的地方以演算法討論為準。
 >
-> - **已定**：使用者（開發板）已決定，**不代表其他組同意**。跨組確定的只有兩項：開發板和 server 用 UDP＋JSON（JSON 這點 server 組可能改成二進位，待確認，§9.1）；投放由 PX4 控制，開發板只給建議。其他會影響別組的都是開發板的提案，待確認（§13、`discussion.md`）。
+> - **已定**：使用者（開發板）已決定，**不代表其他組同意**。跨組確定的只有兩項：開發板和 server 用 UDP（2026-12-07 確定不用 JSON，改用 server 組的二進位格式，§9.1）；投放由 PX4 控制，開發板只給建議。其他會影響別組的都是開發板的提案，待確認（§13、`discussion.md`）。
 > - **提議**：討論過、還沒確認。
 > - **待定**：數值要用 Gazebo 量，或要跟其他組對齊。
 
@@ -54,8 +54,8 @@
 | 相機內參       | Gazebo `camera_info`（抄進設定檔）                                             | 本機設定檔                                                     | fx, fy, cx, cy、有效量測距離 | 啟動時   | 像素 ↔ 公尺轉換                       |
 | 飛機姿態       | PX4 SITL（MAVLink`ATTITUDE`）                                                  | MAVLink over UDP（SITL 14540）                                 | roll, pitch, yaw＋時間戳     | ≥ 30 Hz | 水平座標系、正下方、世界座標的 yaw     |
 | 無人機位置、速度 | PX4 SITL（例：`LOCAL_POSITION_NED`，待確認）                                 | MAVLink over UDP（SITL 14540）                                 | north, east, down, vx, vy＋時間戳 | ≥ 30 Hz | 推薦點世界座標、排除清單、`moving`（§7） |
-| 推薦點觸發     | C++ server                                                                     | UDP＋JSON（`suggest_request`）                                 | 指令＋請求 ID                | 按鈕     | §8                                    |
-| 投放前確認觸發 | C++ server                                                                     | UDP＋JSON（`check_request`）                                   | 指令＋請求 ID                | 按鈕     | §7                                    |
+| 推薦點觸發     | C++ server                                                                     | UDP（`suggest_request`）                                       | 指令＋請求 ID                | 按鈕     | §8                                    |
+| 投放前確認觸發 | C++ server                                                                     | UDP（`check_request`）                                         | 指令＋請求 ID                | 按鈕     | §7                                    |
 | 設定檔         | 本機 YAML/JSON                                                                 | 啟動時讀檔                                                     | §11 的參數                  | 啟動時   | 門檻不要寫死                           |
 
 ### 深度影像的 TCP 格式（PC 橋接程式 → 開發板）
@@ -86,7 +86,7 @@
 - 送出端：同樣只保留最新一幀。上一幀還沒送完時，新來的幀直接取代等待中的幀，不排隊；socket 設 `TCP_NODELAY`
 - 協定只影響「深度來源」的實作（見下方），之後要換協定，演算法不用改
 - 相機內參要跟著降採樣縮放（640→160 時 fx, fy, cx, cy 都乘 1/4），寫進開發板的設定檔
-- Port：待定（跟 server 的 JSON port 分開）
+- Port：待定（跟 server 的 UDP port 分開）
 
 ### 深度與飛控的接法
 
@@ -426,15 +426,15 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 
 ## 9. Output（送給 C++ server）
 
-### 9.1 傳輸方式：UDP＋JSON（UDP 已確定，JSON 待確認）
+### 9.1 傳輸方式：UDP＋二進位（跨組已確定，格式待 server 組定）
 
-> 確定的只有「用 UDP＋JSON」。
+> 確定的只有「用 UDP，不用 JSON」（2026-12-07）。訊息用 server 組的二進位格式：enum 數字代表訊息種類，一個數字對應一種固定欄位的訊息（組員還沒 push）。enum 編號和位元組排列由 server 組定，開發板不先提。要問的事見 §13。
 >
-> **JSON 可能會改**（2026-12-07）：server 組 ↔ Godot 已經改用二進位格式，組員打算用 enum 數字代表訊息種類（一個數字對應一種固定欄位的訊息），還沒 push。開發板 ↔ server 要不要跟著改還沒談；要改的話，enum 編號由 server 組定，開發板不先提。要問的事見 §13。
+> §9 下面的欄位名稱、型別、`null`、範例都是**欄位的意思**，用 JSON 的寫法表示只是方便閱讀，不是線上的格式。等 server 組定出格式，再把 §9.2 改成每種訊息的位元組排列。
 >
 > §9 其他內容（欄位、重送規則、逾時、失效行為）都是開發板的提案，**還沒跟 server／XR 討論**（§13）。
 
-- 每個 UDP datagram 放一則 JSON 訊息（UTF-8），大小 < 1200 bytes，避免 IP 分片
+- 每個 UDP datagram 放一則訊息，大小 < 1200 bytes，避免 IP 分片
 - 共同外層欄位：
 
 
@@ -493,7 +493,7 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 - 連按兩次確認（不同 `request_id`）時，舊的不會有結果，server 以最新的 `request_id` 為準
 - 失效行為：server 超過 3 秒沒收到 heartbeat，XR 就清掉建議並顯示「開發板離線」
 
-### 9.3 JSON 範例
+### 9.3 範例（用 JSON 寫法表示欄位，不是線上格式）
 
 操作員按「換一個」（server → 板）：
 
@@ -681,9 +681,8 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 
 ## 13. 跨組待確認
 
-- **C++ server / XR**（跨組只確定用 UDP＋JSON，JSON 可能改成二進位，見 §9.1）
-  - 訊息編碼（2026-12-07 加入）：
-    - 開發板 ↔ server 也改用 enum 二進位格式嗎？還是維持 JSON？
+- **C++ server / XR**（跨組只確定用 UDP＋二進位，不用 JSON，見 §9.1）
+  - 訊息編碼（2026-12-07 加入，格式由 server 組定）：
     - 訊息種類的 enum 編號由 server 組定。開發板的訊息要不要另外分一段，避免跟 server ↔ Godot 的撞號？
     - payload 能不能混用 `u8`、`u32`、`u64`、`f32`？目前 server 組的版本只有 float32，`session_id`、`request_id`、`seq`、毫秒 `timestamp` 放進 float32 會失去精度
     - `null` 怎麼表示？例如 float 用 NaN，整數另外加旗標（開發板內部照樣用 `std::optional`，B-4）

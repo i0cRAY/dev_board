@@ -168,6 +168,15 @@ TEST_CASE("server 端解得出照暫定編碼表手寫的 heartbeat") {
     CHECK(heartbeat.fps == 300);
 }
 
+TEST_CASE("state 代碼 0 解成 ok（暫定編碼：DataState 宣告順序 ok、no_depth、no_px4 從 0 排）") {
+    link::ServerLink server;
+
+    const std::optional<link::BoardMessage> message = server.on_datagram(heartbeat_bytes());
+
+    REQUIRE(message);
+    CHECK(name(std::get<link::Heartbeat>(message->payload).state) == "ok");
+}
+
 TEST_CASE("解不出來的 datagram 回空的：長度不對") {
     link::ServerLink server;
     link::Datagram shorter = heartbeat_bytes();

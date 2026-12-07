@@ -100,11 +100,12 @@ std::string describe(const dev_board::link::BoardMessage& message) {
 }
 
 void run(const dev_board::Config& config, const std::string& log_path) {
+    // 先綁 port 再開檔：已經有假 server 在跑時，綁不到就結束，不會清掉它正在寫的檔案
+    const BoardSocket socket(config.network.server_port);
     std::ofstream log(log_path);
     if (!log) {
         throw std::runtime_error("cannot write " + log_path);
     }
-    const BoardSocket socket(config.network.server_port);
     dev_board::link::ServerLink server;
     std::printf("listening on UDP port %d, writing %s\n", config.network.server_port, log_path.c_str());
     std::fflush(stdout);

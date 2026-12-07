@@ -16,52 +16,15 @@ inline dev_board::synthetic::Pose hover(double height_m) {
     return pose;
 }
 
+// 原因轉成 spec 的字串，合格（空的）是 "ok"。對應用核心的 to_string（G-3），這裡不再寫一份
 inline std::string name(const std::optional<dev_board::SuggestReason>& reason) {
-    using dev_board::SuggestReason;
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case SuggestReason::no_depth: return "no_depth";
-        case SuggestReason::no_px4: return "no_px4";
-        case SuggestReason::tilted: return "tilted";
-        case SuggestReason::too_low: return "too_low";
-        case SuggestReason::too_high: return "too_high";
-        case SuggestReason::invalid_depth: return "invalid_depth";
-        case SuggestReason::terrain: return "terrain";
-        case SuggestReason::excluded: return "excluded";
-    }
-    return "?";
+    return reason ? std::string(dev_board::to_string(*reason)) : "ok";
 }
 
 inline std::string name(const std::optional<dev_board::CheckReason>& reason) {
-    using dev_board::CheckReason;
-    if (!reason) {
-        return "ok";
-    }
-    switch (*reason) {
-        case CheckReason::hole: return "hole";
-        case CheckReason::rough: return "rough";
-        case CheckReason::slope: return "slope";
-        case CheckReason::invalid_depth: return "invalid_depth";
-        case CheckReason::too_low: return "too_low";
-        case CheckReason::too_high: return "too_high";
-        case CheckReason::tilted: return "tilted";
-        case CheckReason::moving: return "moving";
-        case CheckReason::no_depth: return "no_depth";
-        case CheckReason::no_px4: return "no_px4";
-    }
-    return "?";
+    return reason ? std::string(dev_board::to_string(*reason)) : "ok";
 }
 
-inline std::string name(dev_board::DataState state) {
-    using dev_board::DataState;
-    switch (state) {
-        case DataState::ok: return "ok";
-        case DataState::no_depth: return "no_depth";
-        case DataState::no_px4: return "no_px4";
-    }
-    return "?";
-}
+inline std::string name(dev_board::DataState state) { return std::string(dev_board::to_string(state)); }
 
 }  // namespace test_support

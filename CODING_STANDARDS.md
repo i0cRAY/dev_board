@@ -6,6 +6,8 @@
 >
 > 2026-12-07 開發板 ↔ server 確定不用 JSON（spec §9.1），B-5、D-1、G-3、G-5 的用詞改成 spec 的字串和線上代碼。
 >
+> 2026-12-07 A-1 加上 M2 的 `link`、回放程式、假 server。
+>
 > 規則和參數以 [dev_board_spec.md](dev_board_spec.md)（`§`）為準；用詞以 [GLOSSARY.md](GLOSSARY.md) 為準。這份文件只管**程式怎麼寫**。
 >
 > 每條有編號，review 和報告引用時寫編號（例如「違反 B-3」）。不照做要在程式註解或 PR 說明寫理由。
@@ -17,14 +19,18 @@
 
 ```mermaid
 graph LR
-  dev_board[src/dev_board 主程式] --> core[src/core]
+  dev_board[src/dev_board 主程式] --> link[src/link] & core[src/core]
+  replay[src/replay 回放程式] --> link & synthetic
+  fake_server[src/fake_server 假 server] --> link
+  link --> core
   core --> downsample[src/downsample]
   synthetic[src/synthetic] --> downsample
-  tests --> core & synthetic
+  tests --> link & core & synthetic
 ```
 
 - `downsample` 不依賴任何其他模組和第三方函式庫（橋接程式也要連結它）
 - `synthetic` 只給測試和回放程式用，主程式不能連結
+- `link` 是通訊協定的純邏輯（TCP 幀表頭、server 訊息的編碼、ack／重送／去重／結果快取的狀態機），跟 `core` 一樣照 A-2：不開 socket、不讀時鐘，時間由呼叫端傳進來。socket 和 poll 迴圈放在各支程式（`dev_board`、`replay`、`fake_server`）〔新，2026-12-07〕
 - 理由：橋接程式、開發板、測試共用同一份演算法，相依亂了就不能各自編譯
 
 **A-2 核心不碰外界**

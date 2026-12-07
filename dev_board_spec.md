@@ -52,8 +52,8 @@
 | -------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------- | ---------------------------- | -------- | -------------------------------------- |
 | 深度影像       | Gazebo（經 PC 橋接程式）                                                       | TCP 二進位串流（見下方）                                       | 深度圖＋時間戳               | 相機 FPS | 所有判斷                               |
 | 相機內參       | Gazebo `camera_info`（抄進設定檔）                                             | 本機設定檔                                                     | fx, fy, cx, cy、有效量測距離 | 啟動時   | 像素 ↔ 公尺轉換                       |
-| 飛機姿態       | PX4 SITL（MAVLink`ATTITUDE`）                                                  | MAVLink over UDP（SITL 14540）                                 | roll, pitch, yaw＋時間戳     | ≥ 30 Hz | 水平座標系、正下方、世界座標的 yaw     |
-| 無人機位置、速度 | PX4 SITL（例：`LOCAL_POSITION_NED`，待確認）                                 | MAVLink over UDP（SITL 14540）                                 | north, east, down, vx, vy＋時間戳 | ≥ 30 Hz | 推薦點世界座標、排除清單、`moving`（§7） |
+| 飛機姿態       | PX4 SITL（MAVLink`ATTITUDE`）                                                  | MAVLink over UDP（另開的 onboard instance，見下方）          | roll, pitch, yaw＋時間戳     | ≥ 30 Hz | 水平座標系、正下方、世界座標的 yaw     |
+| 無人機位置、速度 | PX4 SITL（例：`LOCAL_POSITION_NED`，待確認）                                 | MAVLink over UDP（另開的 onboard instance，見下方）          | north, east, down, vx, vy＋時間戳 | ≥ 30 Hz | 推薦點世界座標、排除清單、`moving`（§7） |
 | 推薦點觸發     | C++ server                                                                     | UDP（`suggest_request`）                                       | 指令＋請求 ID                | 按鈕     | §8                                    |
 | 投放前確認觸發 | C++ server                                                                     | UDP（`check_request`）                                         | 指令＋請求 ID                | 按鈕     | §7                                    |
 | 設定檔         | 本機 YAML/JSON                                                                 | 啟動時讀檔                                                     | §11 的參數                  | 啟動時   | 門檻不要寫死                           |
@@ -82,7 +82,8 @@
 - 接收端：
   - 先讀滿 20 bytes 表頭，再讀滿 `payload_size` bytes（`recv()` 一次不一定讀得滿，要用迴圈讀到夠）
   - `payload_size` 跟 `width × height × 2` 對不上，就當成資料錯亂，斷線重連
-  - 用背景執行緒持續讀取，**只保留最新一幀**；演算法每次拿最新一幀，舊的直接丟掉，避免處理變慢時延遲越堆越大
+  - 每次輪到讀取時把 socket 裡收得到的資料全部讀完，**只保留最新一幀**；演算法每次拿最新一幀，舊的直接丟掉，避免處理變慢時延遲越堆越大
+  - 開發板程式用單執行緒 poll 同時等 TCP、MAVLink、server 的 UDP 和計時器，不另開讀取執行緒（2026-12-07，M2 決定）。推薦在 PC 上約 7 ms，算推薦時其他訊息只是在 socket 裡等一下；H1V1 實測推薦超過 300 ms（server 重送 ack 的間隔）才改成多執行緒
 - 送出端：同樣只保留最新一幀。上一幀還沒送完時，新來的幀直接取代等待中的幀，不排隊；socket 設 `TCP_NODELAY`
 - 協定只影響「深度來源」的實作（見下方），之後要換協定，演算法不用改
 - 相機內參要跟著降採樣縮放（640→160 時 fx, fy, cx, cy 都乘 1/4），寫進開發板的設定檔
@@ -96,14 +97,26 @@
 |                | 開發初期（程式在 PC 上跑）                                         | HIL（程式在 H1V1 上跑）                                                   |
 | -------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | 深度影像       | TCP，連橋接程式；沒有 Gazebo 時連回放程式（同格式，送合成深度或錄檔） | TCP，連 PC 上的橋接程式（訂閱 Gazebo 深度 topic，降採樣後約 38 KB/幀） |
-| PX4            | MAVLink over UDP，連 SITL 的 14540 port；沒有 SITL 時由回放程式送    | MAVLink over UDP，連 SITL 的 14540 port（跨機器，見下方）                 |
+| PX4            | MAVLink over UDP，收 SITL 另開的 onboard instance（見下方）；沒有 SITL 時由回放程式送 | MAVLink over UDP，收 SITL 另開、直接送到 H1V1 的 onboard instance（見下方） |
 | MAVLink 函式庫 | c_library_v2（只有標頭檔，交叉編譯最省事）                         | 同左                                                                      |
 
 - **PX4 → 開發板：直接用 MAVLink，不經過 C++ server 轉送（提案，待 PX4、server 確認）**
   - 開發板拿到 PX4 原始的姿態和時間戳，才能跟深度幀準確對齊
   - server 不用多寫轉送功能；server 掛掉時開發板仍能取得姿態與位置
-- Port 分配：開發板用 14540（offboard/API）；server 或 QGC 如需無人機狀態，自己連 14550（地面站），不從開發板轉送
-- PX4 SITL 的 14540 預設只送到 localhost。開發板在另一台機器時，要把 SITL 的 MAVLink 目標 IP 改成 H1V1，或在 PC 上用 mavlink-router 轉送（建議：server 和 QGC 在同一台 PC 都要聽 14550，或 server 也想用 14540 時，直接接會搶 port）
+- 開發板只收、不送 MAVLink（2026-12-07）。onboard 模式預設就送 `ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz（PX4 main 的 `mavlink_main.cpp` `streams_mode_onboard`），已經達到上表的 ≥ 30 Hz，不用送 `MAV_CMD_SET_MESSAGE_INTERVAL`。位置剛好 30 Hz，M3 實跑時看實際頻率
+- **14540 已經是 server 在用**（2026-12-07 查 server repo `UnityID0515/xr-drone`：MAVSDK `udpin://0.0.0.0:14540`，用來下 offboard 指令）。PX4 SITL 原本送 14540 的 onboard instance（本機綁 14580）只送到 localhost，留給 server
+- **開發板另外收一個 onboard instance（提案，待 PX4 組確認，2026-12-07）**：PX4 啟動後在 pxh 多下一行，`-t` 是 H1V1 的 IP，`-o` 是開發板收的 port：
+
+  ```
+  mavlink start -u 14581 -o 14540 -t 192.168.0.3 -m onboard -r 4000000
+  ```
+
+  - server 完全不用改；server 掛掉不影響開發板；開發板只收不送，不會干擾 server 的 offboard 控制
+  - 開發板程式在 PC 上跑時，`-t 127.0.0.1`、`-o` 換一個不是 14540 的 port（例：14541），設定檔跟著改
+  - 備案：mavlink-router 把 PX4 的封包複製給 server 和開發板。server 要改聽別的 port（它用環境變數 `XR_DRONE_MAVSDK_URL` 設，不用改程式），devcontainer 要多裝 mavlink-router，router 掛掉兩邊一起斷
+  - PX4 在 server 組的 devcontainer 裡時，往 H1V1 送 UDP 會經過 NAT，那台 PC 要接在 H1V1 的網路上（B 題）
+  - 14550（地面站）不能用：normal 模式的 `LOCAL_POSITION_NED` 只有 1 Hz
+- server 或 QGC 如需無人機狀態，自己接 PX4，不從開發板轉送
 
 > 深度**不要**走 GStreamer：H.264 是有損、8-bit 壓縮，深度精度會被破壞。GStreamer 只用來傳給 XR 看的 RGB 畫面。
 
@@ -674,6 +687,7 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
   - 連續 10 幀幫助有限：懸停時每幀幾乎一樣，漏判的坑會一直漏
   - 縮小細格沒有幫助：0.125 m 的格子漏判更多，7.5 m 時點數還不夠
 - **躺在外圈的人判不出來**（已定，2026-11-24）：躺著約 0.25 m 高，沒到 D = 0.4 m。平地小模擬（r = 0.5 m，3 m、7.5 m）300 次全部判合格；躺在 Z 裡會被 `slope` / `rough` 擋下。交給操作員看 RGB
+- server 在 drop_check 收幀的 1.5 秒內重啟（新 session 的 `request_id` 從 1 開始）：核心只認比等待中更大的 `request_id`，新的確認會被忽略；舊的結果帶舊的 `request_session_id`，server 會丟掉。XR 約 3.5 秒後顯示失敗，操作員再按一次即可（2026-12-07 決定接受，不改核心）
 - 只重啟 PX4（Gazebo 沒停）時，NED 原點可能改變，但 sim time 不會倒退，排除清單不一定會清空，可能排除錯的地方
 - 水面、樹冠、帳篷在 Gazebo 深度裡看起來是平的 → 交給操作員
 - 電線、細樹枝深度相機看不到 → 交給操作員
@@ -689,6 +703,8 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
     - 每種訊息的長度是否固定？例如 `ok=false` 時位置欄位照送、填 NaN，`counts` 改成固定陣列（每個原因一格，沒出現填 0）
     - `reason`、`state`、`ack_type` 這些欄位的數字代碼由 server 組定，還是開發板照 spec 的順序（§7、§8.6、§9.2）排？
   - port 數字、ack 與重送規則、heartbeat 逾時的處理
+    - server 現在的 UDP socket（4444，給 Godot）只服務一個 client：最後送封包來的人會變成 client（2026-12-07 查 server repo）。開發板要用 server 上**另一個 port**、另一個 socket，不然 Godot 會收不到遙測
+    - server 跑在 devcontainer 裡時，開發板用的 port 也要對外開（現在只開 `4444/udp`）
   - 整份訊息格式（§9.2）：外層欄位、每種訊息的 `payload`、`reason` 的值、哪些欄位可能是 `null`
   - 行為（§9.1）：`seq` 和 `session_id` 的用法、重送次數、等結果逾時、`request_id` 遞增、結果帶 `request_session_id`
   - `drop_check` 約 1.5 s 內回覆；連按兩次時只回最新的 `request_id`
@@ -699,9 +715,8 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
   - 待確認：誰把無人機飛到推薦點，可能手動、自動都支援。自動時由 server 還是 PX4 組下指令、飛多高（§8.5）、怎麼取消或切回手動也要確認（discussion.md A3）
   - Godot 沒有內建 H.264/RTP 播放，要用 GDExtension（GStreamer/FFmpeg），或由 C++ server 解碼後再轉給 Godot；疊圖用重新投影（§8.5），RGB 串流的延遲要量
 - **PX4**（跨組只確定投放由 PX4 控制，開發板只給建議）
-  - 開發板直接用 MAVLink 連 SITL 14540，不經過 server 轉送，可不可以（§4）
-  - SITL 的 MAVLink 目標 IP 怎麼設成 H1V1（改啟動參數或用 mavlink-router，建議後者，§4）
-  - `ATTITUDE`、位置訊息的串流頻率要調到 §4 表格的需求（`MAV_CMD_SET_MESSAGE_INTERVAL`）
+  - 開發板直接收 PX4 的 MAVLink，不經過 server 轉送，可不可以（§4）
+  - 14540 給 server 用，開發板另外收一個送到 H1V1 的 onboard instance（`mavlink start -u 14581 -o 14540 -t 192.168.0.3 -m onboard`），每次啟動 SITL 都要下；備案是 mavlink-router（§4）
   - 投放高度設定在哪裡，下限見 §11（r = 0.75 m 時建議 ≥ 2.5 m）
   - `time_boot_ms` 跟 sim time 同零點：原始碼已查證，實跑時再驗（§5 第 2 步）
 - **Gazebo**

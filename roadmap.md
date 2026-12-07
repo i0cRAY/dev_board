@@ -73,14 +73,17 @@ M3、M4 **不用等板子**，M5 **不用等 M3、M4**（可以先用回放程�
 
 ### M2 通訊（PC，跟 M1 可以交錯做）
 
+2026-12-07 的討論決定（細節和 issues 在 `.scratch/m2-comms/`）：主程式單執行緒 poll；協定邏輯放新的 `src/link`（不碰 socket，ctest 測），socket 留在各支程式、照 manual-tests 手動驗；MAVLink 只收不送。
+
 - [ ]  TCP 深度接收：表頭、只留最新一幀、timeout、自動重連（§4）
-- [ ]  MAVLink 接收：`ATTITUDE`、`LOCAL_POSITION_NED`（含 vx、vy）（§4、§5）
+- [ ]  MAVLink 接收：`ATTITUDE`、`LOCAL_POSITION_NED`（含 vx、vy）（§4、§5）；只收，port 從設定檔來，預設不用 14540（server 在用）
 - [ ]  資料過期：M1 的規則接上真的 TCP、MAVLink（§5）
 - [ ]  UDP＋二進位（格式等 server 組定，§9.1）：`ack`、重送、去重、`session_id`、結果快取、heartbeat（§9）
-  - `session_id` 換了要能清掉核心等待中的確認：核心收幀途中只認比等待中更大的 `request_id`（M1 05 的 O1），server 在 1.5 秒內重啟時，新 session 從 1 開始的請求會被丟掉。做法（核心加 reset，或請求帶 `session_id`）跟 server 的協定一起定（05 review 的 AD1）
-- [ ]  回放紀錄：存深度、姿態、判斷結果，格式跟回放程式一起定（§14）
-- [ ]  回放程式：用同樣格式送 TCP 深度和 MAVLink，內容是合成深度或錄檔
-- [ ]  假的 server：送 `suggest_request`／`check_request`，可以故意掉包
+  - 行為先做；位元組排列先用暫定版，集中在一個編碼檔，server 組定了只改它和 §9.2
+  - `session_id` 換了不清核心等待中的確認（05 review 的 AD1）：決定接受，記在 spec §12
+- [ ]  回放紀錄：開發板程式在 PC 上開開關，錄餵進核心的事件（深度、姿態、位置、按鈕請求）和本機收到的時間；H1V1 上不錄（ramdisk）。判斷結果由假 server 記
+- [ ]  回放程式：用同樣格式送 TCP 深度和 MAVLink；內建合成場景（對應 manual-tests）、命令列調 FPS 和時間偏移、執行中按鍵停掉或恢復深度／MAVLink；也能播錄檔
+- [ ]  假的 server：互動式指令列（推薦、換一個、確認、掉包、重啟），做 server 那一端的 ack 和重送，收到的訊息解碼後印出並寫檔
 
 **完成的標準**（回放程式＋假 server）
 
@@ -152,13 +155,13 @@ M3、M4 **不用等板子**，M5 **不用等 M3、M4**（可以先用回放程�
 | 最晚何時要                | 題目                                         | 沒回答時先怎麼做                                                                                               |
 | --------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | M2 結束前                 | S1 server IP、port                           | 設定檔先用 localhost                                                                                           |
-| M2 的 UDP、MAVLink 開工前 | S6 訊息格式和行為、P6 直接接 14540           | 照 spec §9、§4 做；之後要改的話 M2 要重做一部分                                                              |
+| M2 的 UDP、MAVLink 開工前 | S6 訊息格式和行為、P6 直接收 PX4             | 照 spec §9、§4 做；之後要改的話 M2 要重做一部分。編碼集中在一個檔，格式定了只改它                            |
 | M3 開始前                 | G1～G5、G8、G10                              | 照 `discussion.md` 的假設，M3 一起驗                                                                           |
 | M3 開始前                 | P1～P3                                       | 照 `LOCAL_POSITION_NED`、≥ 30 Hz、同零點                                                                      |
 | M4 開始前                 | A1 箱子尺寸、A2 高度、G7 雜訊、G9 場景由誰做 | A1、A2 用暫定值；**G7、G9 沒有就做不了 M4**                                                                    |
 | M4 的 k 實驗前            | A3 誰飛到推薦點                              | k = 1                                                                                                          |
 | T 之前                    | B1～B5 板子的到貨、網路、放程式              | 照課程韌體的設定準備；B2 已答：有網路孔，可以跟 PC 接同一個區網（憑印象，M5 第一天驗證；**不通就打不通 HIL**） |
-| T 之前                    | P4 MAVLink 送到 H1V1、A5 IP 和 port          | **沒有就打不通 HIL**；建議 mavlink-router                                                                      |
+| T 之前                    | P4 MAVLink 送到 H1V1、A5 IP 和 port          | **沒有就打不通 HIL**；建議 PX4 多開一個送到 H1V1 的 onboard instance（spec §4），備案 mavlink-router            |
 | M6 開始前                 | A4 驗收標準、S2 RGB 延遲、S3、S4、G6         | A4 用 §14 的提議；疊圖只在懸停時看                                                                            |
 
 S5、S7、P5 不影響開發板的進度，聯調前回答即可。
@@ -202,6 +205,8 @@ T 之後怎麼分：
 | H1V1 跑推薦 > 200 ms                         | 回覆變慢                             | 照 §8.7 優化；上限是 ≤ 1 秒                                                     |
 | 模擬跑不到 8 FPS                             | drop_check 一直回 `no_depth`         | 改成 5 幀至少 4 幀（§11）                                                        |
 | 訊息格式跟 server／XR 沒對齊                 | M6 大改                              | M2 寫 UDP 前先問 S6；M2 完成後把假 server 和訊息範例給他們對                    |
+| PX4 組不同意另開 onboard instance，也不裝 mavlink-router | 14540 被 server 佔用，H1V1 收不到姿態和位置，HIL 打不通 | M3 開始前問 P4／P6；用 Gazebo 組那台先試 spec §4 的指令 |
+| server 沒給開發板另開 port                   | 開發板送進 4444 會搶走 Godot 的遙測（只服務一個 client） | S1 一起問；M6 前要有自己的 port，devcontainer 也要對外開                        |
 
 ## 7. 時間不夠時的縮減順序（提議）
 

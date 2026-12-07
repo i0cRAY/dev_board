@@ -19,3 +19,14 @@ Blocked by: 01
 - [ ] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
 
 ## Comments
+
+2026-12-07（實作，分支 `feat/m2-02-heartbeat-tracer`）：
+
+- 驗證：`pc-debug`、`pc-release` ctest 全過，`h1v1` 用 qemu 跑 213 個測試案例全過（6e18d5a）；manual-tests 2.1 在 fe7ce8f 和 6e18d5a 各跑一次，都通過，記在紀錄表。QA 三輪，最後一輪 Passes QA（第一輪的失敗：第二個假 server 綁不到 port 前就清掉紀錄檔，966699a 修掉）。
+- 實作時的解讀（spec 沒寫到的細節）：
+  - heartbeat 從上一次排定的時間往後排，時間前進晚一點時間隔不會變長；時間前進中斷超過一個週期時從現在重排，不補送
+  - 第一則 heartbeat 在第一次時間前進時就送；`seq` 從 0 開始，所有訊息種類共用一個
+  - 暫定編碼：`fps` 用 u16；`timestamp` 沒有值時旗標 0、後面 8 bytes 填 0（解碼時不看這 8 bytes）；旗標不是 0 或 1 的 datagram 整則不收
+  - 開發板程式時間前進的週期取 50 ms 和 `timing.interpolation_max_ms` 的較小值（核心要求至少每 `interpolation_max_ms` 一次，設定檔允許設得比 50 小）
+- 02 走不到、等之後的 ticket 才有測試的分支：`state` 是 `ok`（要有深度和 PX4，04）、編碼 `timestamp` 有值（要收到深度幀或 PX4，03、04）
+- Review：第一輪（802126d..966699a）、第二輪（966699a..6c3f52f）都是 Ready，只有 P3。已修：A-1 的圖（S1）、單位後綴（S2）、DataState 代碼改 switch 加編譯時檢查（A2、F1）、假 server 寫檔失敗報錯和 Ctrl-C（A1、A3）、`ok` 的解碼測試（F2）。停止訊號的程式碼兩份（S3）、「照時間表排」的邏輯兩份（S4）等使用者決定。

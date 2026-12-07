@@ -6,6 +6,7 @@ add_executable(dev_board_tests
   test_exclusion.cpp
   test_height.cpp
   test_sim_time.cpp
+  test_spec_strings.cpp
   test_stale_data.cpp
   test_suggest.cpp
   test_synthetic_depth.cpp

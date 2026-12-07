@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "core/config.h"
@@ -118,6 +119,12 @@ struct DropSuggestion {
     std::map<SuggestReason, int> counts;     // 找不到時固定列 too_high、invalid_depth、terrain、excluded
     std::vector<PlaceCheck> places;
 };
+
+// enum 轉成 spec 裡的字串（§7、§8.6、§9.2），例如 CheckReason::hole → "hole"。
+// log、測試、假 server 都用這一份（CODING_STANDARDS G-3）。回傳的字串是靜態的，不用釋放
+std::string_view to_string(CheckReason reason);
+std::string_view to_string(SuggestReason reason);
+std::string_view to_string(DataState state);
 
 // 一個事件這次產生的結果，可能都是空的
 struct Results {

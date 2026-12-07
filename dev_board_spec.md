@@ -2,7 +2,7 @@
 
 > 合併自 `dev_board.md` 與 `ground_safety_algorithm.md`（2026-11-22～23 討論）。兩份衝突的地方以演算法討論為準。
 >
-> - **已定**：使用者（開發板）已決定，**不代表其他組同意**。跨組確定的只有兩項：開發板和 server 用 UDP＋JSON；投放由 PX4 控制，開發板只給建議。其他會影響別組的都是開發板的提案，待確認（§13、`discussion.md`）。
+> - **已定**：使用者（開發板）已決定，**不代表其他組同意**。跨組確定的只有兩項：開發板和 server 用 UDP＋JSON（JSON 這點 server 組可能改成二進位，待確認，§9.1）；投放由 PX4 控制，開發板只給建議。其他會影響別組的都是開發板的提案，待確認（§13、`discussion.md`）。
 > - **提議**：討論過、還沒確認。
 > - **待定**：數值要用 Gazebo 量，或要跟其他組對齊。
 
@@ -426,9 +426,13 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 
 ## 9. Output（送給 C++ server）
 
-### 9.1 傳輸方式：UDP＋JSON（跨組已確定）
+### 9.1 傳輸方式：UDP＋JSON（UDP 已確定，JSON 待確認）
 
-> 確定的只有「用 UDP＋JSON」。§9 其他內容（欄位、重送規則、逾時、失效行為）都是開發板的提案，**還沒跟 server／XR 討論**（§13）。
+> 確定的只有「用 UDP＋JSON」。
+>
+> **JSON 可能會改**（2026-12-07）：server 組 ↔ Godot 已經改用二進位格式，組員打算用 enum 數字代表訊息種類（一個數字對應一種固定欄位的訊息），還沒 push。開發板 ↔ server 要不要跟著改還沒談；要改的話，enum 編號由 server 組定，開發板不先提。要問的事見 §13。
+>
+> §9 其他內容（欄位、重送規則、逾時、失效行為）都是開發板的提案，**還沒跟 server／XR 討論**（§13）。
 
 - 每個 UDP datagram 放一則 JSON 訊息（UTF-8），大小 < 1200 bytes，避免 IP 分片
 - 共同外層欄位：
@@ -677,7 +681,14 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 
 ## 13. 跨組待確認
 
-- **C++ server / XR**（跨組只確定用 UDP＋JSON）
+- **C++ server / XR**（跨組只確定用 UDP＋JSON，JSON 可能改成二進位，見 §9.1）
+  - 訊息編碼（2026-12-07 加入）：
+    - 開發板 ↔ server 也改用 enum 二進位格式嗎？還是維持 JSON？
+    - 訊息種類的 enum 編號由 server 組定。開發板的訊息要不要另外分一段，避免跟 server ↔ Godot 的撞號？
+    - payload 能不能混用 `u8`、`u32`、`u64`、`f32`？目前 server 組的版本只有 float32，`session_id`、`request_id`、`seq`、毫秒 `timestamp` 放進 float32 會失去精度
+    - `null` 怎麼表示？例如 float 用 NaN，整數另外加旗標（開發板內部照樣用 `std::optional`，B-4）
+    - 每種訊息的長度是否固定？例如 `ok=false` 時位置欄位照送、填 NaN，`counts` 改成固定陣列（每個原因一格，沒出現填 0）
+    - `reason`、`state`、`ack_type` 這些欄位的數字代碼由 server 組定，還是開發板照 spec 的順序（§7、§8.6、§9.2）排？
   - port 數字、ack 與重送規則、heartbeat 逾時的處理
   - 整份訊息格式（§9.2）：外層欄位、每種訊息的 `payload`、`reason` 的值、哪些欄位可能是 `null`
   - 行為（§9.1）：`seq` 和 `session_id` 的用法、重送次數、等結果逾時、`request_id` 遞增、結果帶 `request_session_id`

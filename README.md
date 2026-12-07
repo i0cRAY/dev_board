@@ -18,6 +18,12 @@ cmake --build --preset pc-debug
 ctest --preset pc-debug
 ```
 
+開發板程式和假 server（各開一個終端機，從專案根目錄執行，Ctrl-C 結束；步驟見 [docs/manual-tests.md](docs/manual-tests.md) 的 M2 一節）：
+
+```bash
+build/pc-debug/fake_server config/dev_board.json fake_server.log
+```
+
 ```bash
 build/pc-debug/dev_board config/dev_board.json
 ```
@@ -57,9 +63,11 @@ qemu-aarch64-static -L ~/toolchains/aarch64-ca73-linux-gnueabihf-10.4.0/aarch64-
 | 路徑 | 內容 |
 | ---- | ---- |
 | `config/dev_board.json` | §11 參數、連線、相機內參 |
-| `src/core/` | 不碰網路的函式庫 |
+| `src/core/` | 判斷核心：不碰網路的函式庫 |
+| `src/link/` | 通訊的純邏輯：開發板和 server 兩端、暫定編碼（`wire.cpp`），不開 socket、不讀時鐘 |
 | `src/downsample/` | 深度降採樣，橋接程式和合成深度共用，不依賴其他程式 |
 | `src/synthetic/` | 合成深度：不用 Gazebo 產生深度幀，測試和回放程式用 |
-| `src/dev_board/` | 開發板主程式 |
+| `src/dev_board/` | 開發板主程式：socket 和 poll 迴圈 |
+| `src/fake_server/` | 假 server：PC 上收開發板的訊息，印出並寫檔 |
 | `tests/` | 單元測試 |
 | `third_party/` | 第三方函式庫原始碼 |

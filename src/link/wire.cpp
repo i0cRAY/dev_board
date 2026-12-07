@@ -98,7 +98,7 @@ private:
 // DataState ↔ 線上代碼只寫在這個 switch（CODING_STANDARDS G-3），編碼、解碼都查它。
 // 代碼照 decision_core.h 的宣告順序從 0 排（暫定編碼）。switch 不寫 default，enum 加了成員時
 // -Wswitch 會指出這裡要改（G-5）。不是 enum 成員的值（從整數硬轉過來的）回空的
-std::optional<std::uint8_t> code(DataState state) {
+constexpr std::optional<std::uint8_t> code(DataState state) {
     switch (state) {
         case DataState::ok: return 0;
         case DataState::no_depth: return 1;
@@ -106,6 +106,20 @@ std::optional<std::uint8_t> code(DataState state) {
     }
     return std::nullopt;
 }
+
+// data_state() 把代碼直接轉成 enum 的值，所以代碼要等於宣告值。server 組定的代碼跟宣告順序不同時，
+// 這裡會在編譯時報錯，data_state() 要改成另外查
+// 每個能放進 u8 的值都看一次，不用另外列成員：是成員的（code() 有值）代碼要等於它的值
+constexpr bool codes_match_declaration() {
+    for (int value = 0; value <= UINT8_MAX; ++value) {
+        const std::optional<std::uint8_t> wire_code = code(static_cast<DataState>(value));
+        if (wire_code && *wire_code != value) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(codes_match_declaration(), "data_state() 假設線上代碼等於 DataState 的宣告值");
 
 // 不認得的代碼回空的：先擋掉再當成 enum 用。代碼就是宣告順序，所以先轉成 enum 的值，
 // 再用 code() 確認它是成員、而且代碼對得上（enum class 的底層型別是 int，0～255 都能轉）

@@ -1,6 +1,5 @@
 # M2 通訊：TCP 深度、MAVLink、server 的 UDP、回放程式、假 server
 
-Status: ready-for-agent
 Category: enhancement
 
 > `§` 指 [dev_board_spec.md](../../dev_board_spec.md)，Q1～Q10 是 2026-12-07 的討論決定（列在「Implementation Decisions」）。這份 spec 跟 dev_board_spec.md 不同的地方以這份為準，但兩份都已經改成一致。

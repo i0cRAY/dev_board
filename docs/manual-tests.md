@@ -140,3 +140,4 @@
 | 日期 | commit | 項目 | 結果 | 備註 |
 | ---- | ------ | ---- | ---- | ---- |
 | 2026-12-07 | fe7ce8f | 2.1 | 通過 | Claude 跑（pc-debug）：假 server 每 1.000 s 收到一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3 遞增；檔案內容跟螢幕一樣（不含時間） |
+| 2026-12-07 | 6e18d5a | 2.1 | 通過 | Claude 跑（pc-debug），review 修正後重跑：每 1.000 s 一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3；檔案跟螢幕一致 |

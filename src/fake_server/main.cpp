@@ -246,16 +246,18 @@ private:
     // 啟動後幾秒，螢幕上看頻率用；檔案不加
     double elapsed_s() const { return std::chrono::duration<double>(Clock::now() - start_).count(); }
 
-    // 讀 stdin 收得到的部分，每個完整的一行當一個指令；stdin 到底了回 false。
+    // 讀 stdin 收得到的部分，每個完整的一行當一個指令；stdin 到底了或讀不了回 false。
     // 不用 stdio 讀：一次貼上好幾行時，剩下的行會留在 stdio 的緩衝裡，poll 看不到
     bool command() {
         char bytes[kCommandReadBytes];
         const ssize_t size = read(STDIN_FILENO, bytes, sizeof(bytes));
         if (size < 0) {
-            if (errno != EAGAIN && errno != EINTR) {
-                std::fprintf(stderr, "read stdin: %s\n", std::strerror(errno));
+            if (errno == EAGAIN || errno == EINTR) {
+                return true;
             }
-            return true;
+            // 讀不了的 stdin（例如只開了寫）poll 會一直說可讀：當成到底了，不然每次都再讀、再印（review A2）
+            std::fprintf(stderr, "read stdin: %s; no more commands\n", std::strerror(errno));
+            return false;
         }
         if (size == 0) {
             // 最後一行沒有換行（例如打完指令直接按 Ctrl-D）也照樣執行（QA S8）

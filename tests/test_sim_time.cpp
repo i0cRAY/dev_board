@@ -290,9 +290,12 @@ TEST_CASE("sim time: going back drops the frames a check has collected, keeping 
     }
 }
 
-TEST_CASE("sim time: frame times at and above 2^63 ms compare without overflow (M1 review A-1, M2 03 QA X1)") {
-    // 深度幀的時間是 uint64，TCP 表頭可以送任何值。2^63 → 2^63 + 33 是往前走，不是倒退；
-    // 之前轉成 int64 再減 1000 會溢位（pc-debug 的 UBSan 會中止）
+TEST_CASE("sim time: frame times at and above 2^63 ms do not overflow the rollback check (M1 review A-1, M2 03 QA X1)") {
+    // 深度幀的時間是 uint64，TCP 表頭可以送任何值。之前轉成 int64 再減 1000 會溢位，pc-debug 的 UBSan 中止：
+    // 這個測試擋的是這個（只有 pc-debug 抓得到）。
+    // 驗不到「2^63 → 2^63 + 33 是往前走、不是倒退」：PX4 的 time_boot_ms 是 u32，這麼遠的幀永遠內插不到，
+    // 倒退要清的 PX4 緩衝、等待的幀本來就沒有東西；要再有能用的幀，sim time 得回到正常範圍，
+    // 那一步本身就是倒退，兩種判法都會清（M2 03 review S3）
     const Config config = load_config(kConfigPath);
     DecisionCore core(config);
     const Intrinsics& k = config.camera.depth;

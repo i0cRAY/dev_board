@@ -113,7 +113,7 @@ void DepthConnection::finish_connect(Clock::time_point now, link::BoardLink& boa
     state_ = State::connected;
     received_at_ = now;
     board.on_tcp_connected(now);
-    if (!last_failure_) {
+    if (printed_failures_.empty()) {
         print_connected();
     }
 }
@@ -159,12 +159,13 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
     received_at_ = now;
     const link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
     if (outcome.reconnect()) {
+        // 現在要重連只有表頭錯亂一種原因，corrupt_header 一定有值；reconnect() 加了別的原因時這裡要分開處理
         drop(now, board, describe_corrupt(*outcome.corrupt_header));
         return;
     }
     // 失敗之後第一次收到沒錯亂的資料：這時才算恢復，印一次
-    if (last_failure_) {
-        last_failure_.reset();
+    if (!printed_failures_.empty()) {
+        printed_failures_.clear();
         print_connected();
     }
 }
@@ -189,14 +190,14 @@ void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const 
     if (was_connected) {
         board.on_tcp_disconnected(now);
     }
-    // 跟上一次印的一樣就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）。
-    // 不一樣就印，先印過「連不上」之後才連上錯亂的來源，錯亂的原因照樣看得到（M2 03 O1，review 複審 A1）
+    // 印過的就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）。兩種原因輪流出現
+    // （connect 逾時和 No route to host）也各只印一次（review 第二輪複審 A1）。
+    // 沒印過的就印：先印過「連不上」之後才連上錯亂的來源，錯亂的原因照樣看得到（M2 03 O1，QA N1）
     const std::string line = std::string("depth: ") + (was_connected ? "lost " : "cannot reach ") + name_ + ": " +
                              reason + ", retrying every " + std::to_string(kReconnectPeriodMs.count()) + " ms";
-    if (line != last_failure_) {
+    if (printed_failures_.insert(line).second) {
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
-        last_failure_ = line;
     }
 }
 

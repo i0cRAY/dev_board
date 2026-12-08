@@ -1,19 +1,20 @@
 # 04: MAVLink 和 height
 
 Status: ready-for-agent
+Closed: 2026-12-08
 Blocked by: 03
 
 **What to build:** 回放程式照 PX4 onboard 的頻率送姿態和位置，開發板只收；假 server 看到 heartbeat 變 `ok`，持續收到 `height`，平地 3 m 時 `agl` ≈ 3.0（manual-tests 2.2）。
 
 **Seams:** 開發板端 `link`（M2 spec 的 Testing Decisions，唯一的接縫）
 
-- [ ] 開發板端 `link` 收 MAVLink datagram：只取 `ATTITUDE`、`LOCAL_POSITION_NED`（含 vx、vy），其他忽略
-- [ ] `height`：核心回一個就送一個；`agl` 沒有值時照送；暫定編碼加上 `height`
-- [ ] 測試（MAVLink 用 c_library_v2 編）：3 m 平地 `agl` ≈ 3.0、`state` `ok`；量不到時 `agl` 沒有值；不認得的 MAVLink 訊息不影響結果
-- [ ] 開發板程式：綁設定檔的 MAVLink port，只收不送；設定檔的 `mavlink_port` 預設改成 14541（14540 是 server 在用，§4）
-- [ ] 回放程式：送 `ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點
-- [ ] 手動：manual-tests 2.2 通過，記在紀錄表
-- [ ] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
+- [x] 開發板端 `link` 收 MAVLink datagram：只取 `ATTITUDE`、`LOCAL_POSITION_NED`（含 vx、vy），其他忽略
+- [x] `height`：核心回一個就送一個；`agl` 沒有值時照送；暫定編碼加上 `height`
+- [x] 測試（MAVLink 用 c_library_v2 編）：3 m 平地 `agl` ≈ 3.0、`state` `ok`；量不到時 `agl` 沒有值；不認得的 MAVLink 訊息不影響結果
+- [x] 開發板程式：綁設定檔的 MAVLink port，只收不送；設定檔的 `mavlink_port` 預設改成 14541（14540 是 server 在用，§4）
+- [x] 回放程式：送 `ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點
+- [x] 手動：manual-tests 2.2 通過，記在紀錄表
+- [x] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
 
 ## Comments
 
@@ -50,3 +51,5 @@ Blocked by: 03
 2026-12-08（使用者決定 review 第二輪 R2-S1）：
 
 - 「sendto 失敗只印一次、送成功之後再失敗才再印」的寫法有兩份（`src/dev_board/main.cpp` 送給 server、`src/replay/main.cpp` 送 MAVLink）：決定 O1，併進 S3。M2 05 把 UDP 綁定抽成 `src/program` 時一起放進去，在那之前兩份要一起改。理由：跟 S3 是同一批 UDP 小工具。
+
+2026-12-08（關閉）：Merged in https://github.com/i0cRAY/dev_board/pull/19. merge 後的 main（382fc5b）跟 PR 的 head（efd893b）是同一棵樹，`h1v1`＋qemu 在 efd893b 跑過：252 個測試案例全過。

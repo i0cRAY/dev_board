@@ -147,3 +147,4 @@
 | ---- | ------ | ---- | ---- | ---- |
 | 2026-12-07 | fe7ce8f | 2.1 | 通過 | Claude 跑（pc-debug）：假 server 每 1.000 s 收到一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3 遞增；檔案內容跟螢幕一樣（不含時間） |
 | 2026-12-07 | 6e18d5a | 2.1 | 通過 | Claude 跑（pc-debug），review 修正後重跑：每 1.000 s 一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3；檔案跟螢幕一致 |
+| 2026-12-08 | e03c0d1 | M2 03 重連 | 通過 | Claude 跑（pc-debug），2.14 的「回放程式自動重連，只剩一條連線」部分（`seq`、`request_id` 的部分等 M2 06）：假 server 收到 heartbeat `state=no_px4`、`fps` 30（偶爾 31），`timestamp` 是幀的 sim time；SIGTERM 回放程式 → 開發板印 `closed by peer`，回放程式重開後自動連上；SIGTERM、`kill -9` 開發板再重開 → 回放程式只剩一條連線（`ss` 數 1）；另一個用戶端連進來 → 回放程式關掉舊連線，開發板重連；SIGSTOP 回放程式 4.5 秒 → 開發板印 `no data for 3000 ms` 後重連 |

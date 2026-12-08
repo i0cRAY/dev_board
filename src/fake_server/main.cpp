@@ -208,14 +208,15 @@ class FakeServer {
 public:
     FakeServer(const dev_board::Config& config, const std::string& log_path)
         // 先綁 port 再開檔：已經有假 server 在跑時，綁不到就結束，不會清掉它正在寫的檔案
-        : socket_(config.network), log_path_(log_path), server_(dev_board::program::random_session_id()),
+        : socket_(config.network), log_path_(log_path), session_id_(dev_board::program::random_session_id()), server_(session_id_),
           start_(Clock::now()) {
         log_.open(log_path);
         if (!log_) {
             throw std::runtime_error("cannot write " + log_path);
         }
-        std::printf("listening on UDP port %d, requests to %s:%d, writing %s\n%s\n", config.network.server_port,
-                    config.network.board_host.c_str(), config.network.command_port, log_path.c_str(), kCommandHelp);
+        std::printf("session_id %u, listening on UDP port %d, requests to %s:%d, writing %s\n%s\n", session_id_,
+                    config.network.server_port, config.network.board_host.c_str(), config.network.command_port,
+                    log_path.c_str(), kCommandHelp);
         std::fflush(stdout);
     }
 
@@ -257,6 +258,11 @@ private:
             return true;
         }
         if (size == 0) {
+            // 最後一行沒有換行（例如打完指令直接按 Ctrl-D）也照樣執行（QA S8）
+            if (!pending_.empty()) {
+                run_command(pending_);
+                pending_.clear();
+            }
             return false;
         }
         pending_.append(bytes, static_cast<std::size_t>(size));
@@ -317,6 +323,7 @@ private:
     std::string pending_;  // stdin 讀到、還沒湊滿一行的
     std::string log_path_;
     std::ofstream log_;
+    std::uint32_t session_id_;  // §9.1：每次啟動隨機產生，結果的 request_session_id 要等於它
     dev_board::link::ServerLink server_;
     Clock::time_point start_;
     HeightSummary heights_;

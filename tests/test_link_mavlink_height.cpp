@@ -30,8 +30,8 @@ constexpr std::uint32_t kSessionId = 0x12345678;
 constexpr std::uint8_t kPx4System = 1;
 constexpr std::uint8_t kPx4Component = 1;
 
-// agl 的容許誤差，跟 test_height 一樣（合成深度降採樣成整數公釐）。height 的 agl 是 f32，
-// 3 m 時只多約 1e-7 m 的誤差（B-6）
+// agl 的容許誤差。合成平地的真值是已知的，誤差只來自深度降採樣成整數公釐、和 height 的 agl 是 f32
+// （3 m 時約 1e-7 m），都比 5 mm 小得多（B-6）
 constexpr double kAglToleranceM = 0.005;
 
 using Bytes = std::vector<std::uint8_t>;

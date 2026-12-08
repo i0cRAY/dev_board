@@ -49,6 +49,10 @@ target_link_libraries(dev_board_link PUBLIC dev_board_core)
 add_executable(dev_board src/dev_board/main.cpp src/dev_board/depth_connection.cpp)
 target_link_libraries(dev_board PRIVATE dev_board_link dev_board_core)
 
+# 回放程式：代替橋接程式送合成深度（PC 上用）
+add_executable(replay src/replay/main.cpp)
+target_link_libraries(replay PRIVATE dev_board_link dev_board_core synthetic_depth)
+
 # 假 server：收開發板的訊息，印出並寫檔（PC 上用）
 add_executable(fake_server src/fake_server/main.cpp)
 target_link_libraries(fake_server PRIVATE dev_board_link dev_board_core)

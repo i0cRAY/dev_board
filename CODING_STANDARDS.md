@@ -10,7 +10,7 @@
 >
 > 2026-12-07 A-1 加上假 server → `core`：讀設定檔、印 spec 字串都用核心的函式（M2 02 review）。
 >
-> 2026-12-08 A-1 加上各支程式共用的 `program`（M2 02 review S3 的決定，M2 03 回放程式出現第三份時抽出）。
+> 2026-12-08 A-1 加上各支程式共用的 `program`（M2 02 review S3 的決定，M2 03 回放程式出現第三份時抽出），和回放程式 → `core`（讀設定檔）。
 >
 > 規則和參數以 [dev_board_spec.md](dev_board_spec.md)（`§`）為準；用詞以 [GLOSSARY.md](GLOSSARY.md) 為準。這份文件只管**程式怎麼寫**。
 >
@@ -24,7 +24,7 @@
 ```mermaid
 graph LR
   dev_board[src/dev_board 主程式] --> link[src/link] & core[src/core] & program[src/program]
-  replay[src/replay 回放程式] --> link & synthetic & program
+  replay[src/replay 回放程式] --> link & core & synthetic & program
   fake_server[src/fake_server 假 server] --> link & core & program
   link --> core
   core --> downsample[src/downsample]

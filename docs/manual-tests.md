@@ -15,7 +15,7 @@
 
 ## M2 通訊：回放程式＋假 server（PC）
 
-**準備**：一個終端機跑開發板程式，一個跑回放程式（M2 做），一個跑假 server。回放內容先用合成深度：平地離地 3 m 和 7.5 m。先編譯（README），從專案根目錄執行，Ctrl-C 結束：
+**準備**：一個終端機跑開發板程式，一個跑回放程式，一個跑假 server。回放內容先用合成深度：平地離地 3 m 和 7.5 m。先編譯（README），從專案根目錄執行，Ctrl-C 結束：
 
 - 假 server（先開）：收的 port 是設定檔的 `network.server_port`。每則訊息印一行，前面是啟動後幾秒；同樣的內容（不含時間）寫進第二個參數的檔案
 
@@ -23,7 +23,13 @@
   build/pc-debug/fake_server config/dev_board.json fake_server.log
   ```
 
-- 開發板程式：送到設定檔的 `network.server_host`、`server_port`，啟動時印出這次的 `session_id`
+- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送平地 3 m 的合成深度、30 FPS（其他場景、MAVLink 在 M2 04、07 加）。印出連上、斷線、關掉舊連線
+
+  ```bash
+  build/pc-debug/replay config/dev_board.json
+  ```
+
+- 開發板程式：送到設定檔的 `network.server_host`、`server_port`，啟動時印出這次的 `session_id`；主動連 `network.depth_host`、`depth_port` 收深度，連不上或斷線時每 1 秒重連，印出連上和斷線的原因
 
   ```bash
   build/pc-debug/dev_board config/dev_board.json

@@ -54,10 +54,16 @@ struct Pair {
         deliver(board.on_tcp_bytes(bytes.data(), bytes.size(), at(ms)).to_server, ms);
     }
     void tick(std::int64_t ms) { deliver(board.on_tick(at(ms)), ms); }
-    // server 按一個按鈕
+    // server 按一個按鈕。開發板這次只回 ack，請求在下一個事件交給核心
     std::uint32_t press(const link::ServerLink::Request& request, std::int64_t ms) {
         send_to_board(request.datagram, ms);
         return request.request_id;
+    }
+    // 按一個按鈕，同一個時間時間前進一次：推薦、確認的結果能馬上出來的話在這次送出
+    std::uint32_t press_and_tick(const link::ServerLink::Request& request, std::int64_t ms) {
+        const std::uint32_t request_id = press(request, ms);
+        tick(ms);
+        return request_id;
     }
 
     // PX4 停在 pose：姿態、位置在 sim time sim_ms − 10 和 + 10 夾住 sim_ms 的深度幀。本機時間跟 sim time 一樣。
@@ -131,7 +137,7 @@ TEST_CASE("7.5 m 平地按推薦：先回 ack，再回正下方的推薦點，se
     // 北、東不同：x、y 對調時 north_m、east_m 會錯
     pair.hover(hover_at(7.5, 3.0, -2.0), 1, 1000);
 
-    const std::uint32_t request_id = pair.press(pair.server.suggest(), 1030);
+    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(), 1030);
 
     const std::vector<link::BoardMessage> replies = pair.replies();
     REQUIRE(replies.size() == 2);
@@ -170,6 +176,60 @@ TEST_CASE("7.5 m 平地按推薦：先回 ack，再回正下方的推薦點，se
     CHECK(pair.to_board.back().envelope.session_id == kServerSession);
 }
 
+TEST_CASE("請求這次只回 ack，核心在下一個事件才處理：ack 不用等推薦算完（§9.1 馬上回 ack，QA S9）") {
+    Pair pair;
+    pair.hover(hover(7.5), 1, 1000);
+
+    const std::uint32_t request_id = pair.press(pair.server.suggest(), 1030);
+
+    const std::vector<link::BoardMessage> acked = pair.replies();
+    REQUIRE(acked.size() == 1);
+    REQUIRE(std::holds_alternative<link::Ack>(acked[0].payload));
+    CHECK(std::get<link::Ack>(acked[0].payload).request_id == request_id);
+
+    pair.tick(1040);
+
+    const std::vector<link::DropSuggestion> results = pair.received<link::DropSuggestion>();
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].request_id == request_id);
+    CHECK(results[0].ok);
+}
+
+TEST_CASE("請求之後第一個事件是深度幀：結果跟著那一幀送出") {
+    Pair pair;
+    const synthetic::Pose pose = hover(7.5);
+    pair.hover(pose, 1, 1000);
+    pair.press(pair.server.suggest(), 1030);
+
+    pair.tcp(depth_frame_bytes(pair.config, 2, 1033, pose), 1040);
+
+    CHECK(pair.received<link::DropSuggestion>().size() == 1);
+}
+
+TEST_CASE("請求之後第一個事件是 MAVLink：結果跟著那一則送出") {
+    Pair pair;
+    const synthetic::Pose pose = hover(7.5);
+    pair.hover(pose, 1, 1000);
+    pair.press(pair.server.suggest(), 1030);
+
+    pair.mavlink(attitude_bytes(1020, pose), 1040);
+
+    CHECK(pair.received<link::DropSuggestion>().size() == 1);
+}
+
+TEST_CASE("排著的請求用收到時的時間交給核心：下一個事件晚到、資料已經過期，推薦照樣用收到時能用的幀（§8.1）") {
+    Pair pair;
+    pair.hover(hover(7.5), 1, 1000);
+    pair.press(pair.server.suggest(), 1030);
+
+    // 1600 ms 時 PX4 和深度都超過 timing.data_max_age_ms（500 ms）沒來：這時才交給核心的話是 no_depth
+    pair.tick(1600);
+
+    const std::vector<link::DropSuggestion> results = pair.received<link::DropSuggestion>();
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].ok);
+}
+
 namespace {
 
 // server 收到的最後一則推薦結果
@@ -186,7 +246,7 @@ TEST_CASE("推薦找不到：沒有位置欄位，counts 四個原因都列，�
     // 12 m 平地：地面超過 suggest.max_distance_m（8 m），每個位置都是 too_high（§8.6 第 4 項）
     pair.hover(hover(12.0), 1, 1000);
 
-    const std::uint32_t request_id = pair.press(pair.server.suggest(), 1030);
+    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(), 1030);
 
     const link::DropSuggestion suggestion = last_suggestion(pair);
     CHECK(suggestion.request_id == request_id);
@@ -208,7 +268,7 @@ TEST_CASE("推薦找不到、沒有搜尋（傾斜）：counts 四個原因都�
     pose.roll = 0.2;  // 約 11.5°，超過 limits.max_tilt_deg（5°）
     pair.hover(pose, 1, 1000);
 
-    pair.press(pair.server.suggest(), 1030);
+    pair.press_and_tick(pair.server.suggest(), 1030);
 
     const link::DropSuggestion suggestion = last_suggestion(pair);
     CHECK_FALSE(suggestion.ok);
@@ -226,8 +286,8 @@ TEST_CASE("換一個：送 exclude_last，第二個點離第一個點 ≥ 排除
     pose.yaw = kPi / 2;
     pair.hover(pose, 1, 1000);
 
-    pair.press(pair.server.suggest(), 1030);
-    const std::uint32_t another = pair.press(pair.server.suggest_another(), 1040);
+    pair.press_and_tick(pair.server.suggest(), 1030);
+    const std::uint32_t another = pair.press_and_tick(pair.server.suggest_another(), 1040);
 
     const link::ServerMessage& request = pair.to_board.at(pair.to_board.size() - 2);
     REQUIRE(std::holds_alternative<SuggestRequest>(request.payload));
@@ -336,9 +396,9 @@ TEST_CASE("server 的請求和 ack：timestamp 沒有值，seq 和 request_id �
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
 
-    const std::uint32_t first = pair.press(pair.server.suggest(), 1030);
-    const std::uint32_t second = pair.press(pair.server.check(), 1040);
-    const std::uint32_t third = pair.press(pair.server.suggest_another(), 1050);
+    const std::uint32_t first = pair.press_and_tick(pair.server.suggest(), 1030);
+    const std::uint32_t second = pair.press_and_tick(pair.server.check(), 1040);
+    const std::uint32_t third = pair.press_and_tick(pair.server.suggest_another(), 1050);
 
     CHECK(second > first);
     CHECK(third > second);

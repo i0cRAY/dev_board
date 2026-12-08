@@ -29,6 +29,7 @@ BoardLink::BoardLink(const Config& config, std::uint32_t session_id)
 TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now) {
     const depth::Reader::Read read = depth_.feed(data, size);
     TcpOutcome outcome{read.corrupt, read.frames, {}};
+    feed_requests(outcome.to_server);
     // §9.2 fps：最近 1 秒從 TCP 切出的幀數，被丟掉的舊幀也算（M2 spec「heartbeat」）
     frames_at_.insert(frames_at_.end(), static_cast<std::size_t>(read.frames), now);
     if (read.newest) {
@@ -41,6 +42,7 @@ TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, N
 
 std::vector<Datagram> BoardLink::on_mavlink(const std::uint8_t* data, std::size_t size, Now now) {
     std::vector<Datagram> to_server;
+    feed_requests(to_server);
     for (const px4::Sample& sample : px4::parse(data, size)) {
         send_results(std::visit(FeedCore{*this, now}, sample), to_server);
     }
@@ -67,17 +69,33 @@ std::vector<Datagram> BoardLink::on_server_datagram(const std::uint8_t* data, st
     return to_server;
 }
 
-// §9.1：請求馬上回 ack，再交給核心
+// §9.1：請求馬上回 ack。交給核心排到下一個事件：推薦要算一陣子，ack 不能等它（QA S9）
 void BoardLink::HandleServer::operator()(const SuggestRequest& request) const {
     to_server.push_back(link.encode(Ack{AckType::suggest_request, request.request_id}));
     link.suggestions_asked_.push_back({request.request_id, session_id});
-    link.send_results(link.core_.on_suggest_request(request, now), to_server);
+    link.requests_.push_back({request, now});
 }
 
 void BoardLink::HandleServer::operator()(const CheckRequest& request) const {
     to_server.push_back(link.encode(Ack{AckType::check_request, request.request_id}));
     link.checks_asked_.push_back({request.request_id, session_id});
-    link.send_results(link.core_.on_check_request(request, now), to_server);
+    link.requests_.push_back({request, now});
+}
+
+// 排著的請求照收到的順序、用收到時的「現在」交給核心：核心看到的事件順序和時間跟馬上交給它一樣
+void BoardLink::feed_requests(std::vector<Datagram>& to_server) {
+    for (const Queued& queued : requests_) {
+        send_results(std::visit(FeedRequest{*this, queued.now}, queued.request), to_server);
+    }
+    requests_.clear();
+}
+
+Results BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
+    return link.core_.on_suggest_request(request, now);
+}
+
+Results BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
+    return link.core_.on_check_request(request, now);
 }
 
 // server 收到結果的 ack：用來停止重送結果（§9.1），重送在 M2 06
@@ -118,8 +136,9 @@ Datagram BoardLink::encode(BoardMessage::Payload payload) {
 }
 
 std::vector<Datagram> BoardLink::on_tick(Now now) {
-    const Results results = core_.on_tick(now);
     std::vector<Datagram> to_server;
+    feed_requests(to_server);
+    const Results results = core_.on_tick(now);
     send_results(results, to_server);
     if (next_heartbeat_ && now < *next_heartbeat_) {
         return to_server;

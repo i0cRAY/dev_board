@@ -5,6 +5,7 @@ add_executable(dev_board_tests
   test_drop_check.cpp
   test_exclusion.cpp
   test_height.cpp
+  test_link_heartbeat.cpp
   test_sim_time.cpp
   test_spec_strings.cpp
   test_stale_data.cpp
@@ -12,7 +13,7 @@ add_executable(dev_board_tests
   test_synthetic_depth.cpp
   test_third_party.cpp)
 target_link_libraries(dev_board_tests PRIVATE
-  dev_board_core depth_downsample synthetic_depth doctest mavlink nlohmann_json)
+  dev_board_link dev_board_core depth_downsample synthetic_depth doctest mavlink nlohmann_json)
 
 # 測試會讀 config/dev_board.json，從專案根目錄執行
 add_test(NAME dev_board_tests COMMAND dev_board_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

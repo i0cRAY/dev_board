@@ -1,2 +1,4 @@
 .idea/
 build/
+# 假 server 寫的紀錄（docs/manual-tests.md）
+*.log

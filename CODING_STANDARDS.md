@@ -8,6 +8,8 @@
 >
 > 2026-12-07 A-1 加上 M2 的 `link`、回放程式、假 server。
 >
+> 2026-12-07 A-1 加上假 server → `core`：讀設定檔、印 spec 字串都用核心的函式（M2 02 review）。
+>
 > 規則和參數以 [dev_board_spec.md](dev_board_spec.md)（`§`）為準；用詞以 [GLOSSARY.md](GLOSSARY.md) 為準。這份文件只管**程式怎麼寫**。
 >
 > 每條有編號，review 和報告引用時寫編號（例如「違反 B-3」）。不照做要在程式註解或 PR 說明寫理由。
@@ -21,7 +23,7 @@
 graph LR
   dev_board[src/dev_board 主程式] --> link[src/link] & core[src/core]
   replay[src/replay 回放程式] --> link & synthetic
-  fake_server[src/fake_server 假 server] --> link
+  fake_server[src/fake_server 假 server] --> link & core
   link --> core
   core --> downsample[src/downsample]
   synthetic[src/synthetic] --> downsample

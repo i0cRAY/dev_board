@@ -35,5 +35,6 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+      # 開發板程式會一直跑（M2 02 起），跑 3 秒用 SIGTERM 結束：設定檔有錯時馬上 exit 1，沒錯就 exit 0
       - name: Check the default config
-        run: build/${{ matrix.preset }}/dev_board config/dev_board.json
+        run: timeout --preserve-status 3 build/${{ matrix.preset }}/dev_board config/dev_board.json

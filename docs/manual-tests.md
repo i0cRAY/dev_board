@@ -1,10 +1,10 @@
 # 手動測試清單
 
-自動測試（`ctest`，見 README）只測判斷核心，用的是合成深度。網路、Gazebo、板子、XR 要人跑一次、用眼睛看，就照這份清單。預期結果都以 `dev_board_spec.md` §14 為準，這裡只寫怎麼跑、看哪裡、怎樣算過。
+自動測試（`ctest`，見 README）只測判斷核心和通訊的純邏輯（`src/link`），用的是合成深度。socket、Gazebo、板子、XR 要人跑一次、用眼睛看，就照這份清單。預期結果都以 `dev_board_spec.md` §14 為準，這裡只寫怎麼跑、看哪裡、怎樣算過。
 
 - 每個里程碑做完時跑它那一節；M6 再把全部跑一次
 - 每跑一項，在下面的紀錄表寫日期、版本（`git rev-parse --short HEAD`）、結果；不過的寫看到什麼
-- 工具還沒做的（回放程式、假 server、橋接程式）標了「M2 做」或「M3 做」，指令到時候補
+- 工具還沒做的（回放程式、橋接程式）標了「M2 做」或「M3 做」，指令到時候補
 
 ## 共通：每次開始前
 
@@ -15,7 +15,19 @@
 
 ## M2 通訊：回放程式＋假 server（PC）
 
-**準備**：一個終端機跑開發板程式，一個跑回放程式（M2 做），一個跑假 server（M2 做）。回放內容先用合成深度：平地離地 3 m 和 7.5 m。
+**準備**：一個終端機跑開發板程式，一個跑回放程式（M2 做），一個跑假 server。回放內容先用合成深度：平地離地 3 m 和 7.5 m。先編譯（README），從專案根目錄執行，Ctrl-C 結束：
+
+- 假 server（先開）：收的 port 是設定檔的 `network.server_port`。每則訊息印一行，前面是啟動後幾秒；同樣的內容（不含時間）寫進第二個參數的檔案
+
+  ```bash
+  build/pc-debug/fake_server config/dev_board.json fake_server.log
+  ```
+
+- 開發板程式：送到設定檔的 `network.server_host`、`server_port`，啟動時印出這次的 `session_id`
+
+  ```bash
+  build/pc-debug/dev_board config/dev_board.json
+  ```
 
 ### 基本流程
 
@@ -127,4 +139,5 @@
 
 | 日期 | commit | 項目 | 結果 | 備註 |
 | ---- | ------ | ---- | ---- | ---- |
-|      |        |      |      |      |
+| 2026-12-07 | fe7ce8f | 2.1 | 通過 | Claude 跑（pc-debug）：假 server 每 1.000 s 收到一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3 遞增；檔案內容跟螢幕一樣（不含時間） |
+| 2026-12-07 | 6e18d5a | 2.1 | 通過 | Claude 跑（pc-debug），review 修正後重跑：每 1.000 s 一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3；檔案跟螢幕一致 |

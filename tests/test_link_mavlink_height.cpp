@@ -30,6 +30,10 @@ constexpr std::uint32_t kSessionId = 0x12345678;
 constexpr std::uint8_t kPx4System = 1;
 constexpr std::uint8_t kPx4Component = 1;
 
+// agl 的容許誤差，跟 test_height 一樣（合成深度降採樣成整數公釐）。height 的 agl 是 f32，
+// 3 m 時只多約 1e-7 m 的誤差（B-6）
+constexpr double kAglToleranceM = 0.005;
+
 using Bytes = std::vector<std::uint8_t>;
 
 Now at(std::int64_t ms) { return Now{} + std::chrono::milliseconds(ms); }
@@ -140,7 +144,7 @@ TEST_CASE("平地 3 m：姿態、位置夾住深度幀時送出 agl ≈ 3.0 的 
     const std::vector<link::Height> heights = board.sent.heights();
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
-    CHECK(std::abs(*heights[0].agl - 3.0) < 0.005);
+    CHECK(std::abs(*heights[0].agl - 3.0) < kAglToleranceM);
 }
 
 TEST_CASE("平地 3 m：深度和 PX4 都收到時 heartbeat 的 state 是 ok（manual-tests 2.2、§9.2）") {
@@ -235,7 +239,7 @@ TEST_CASE("不認得的 MAVLink 訊息不影響結果：agl 照樣 ≈ 3.0、sta
     const std::vector<link::Height> heights = board.sent.heights();
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
-    CHECK(std::abs(*heights[0].agl - 3.0) < 0.005);
+    CHECK(std::abs(*heights[0].agl - 3.0) < kAglToleranceM);
     CHECK(name(board.sent.heartbeats().at(0).state) == "ok");
 }
 
@@ -285,7 +289,7 @@ TEST_CASE("ATTITUDE 的 roll、pitch 照原樣交給核心：傾斜時 agl 是�
     const std::vector<link::Height> heights = board.sent.heights();
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
-    CHECK(std::abs(*heights[0].agl - camera_height_m) < 0.005);
+    CHECK(std::abs(*heights[0].agl - camera_height_m) < kAglToleranceM);
 }
 
 TEST_CASE("一個 datagram 裡有好幾則 MAVLink 訊息時每則都收（PX4 會把幾則湊成一個 UDP 封包）") {
@@ -301,7 +305,7 @@ TEST_CASE("一個 datagram 裡有好幾則 MAVLink 訊息時每則都收（PX4 �
     const std::vector<link::Height> heights = board.sent.heights();
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
-    CHECK(std::abs(*heights[0].agl - 3.0) < 0.005);
+    CHECK(std::abs(*heights[0].agl - 3.0) < kAglToleranceM);
 }
 
 // M2 04 送出的只有 height、heartbeat，速度只有這裡看得到：核心收到不是有限值的速度時整筆位置不收
@@ -377,7 +381,7 @@ TEST_CASE("PX4 先夾住了，深度幀一到就算：height 跟著這次收到�
     const std::vector<link::Height> heights = sent.heights();
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
-    CHECK(std::abs(*heights[0].agl - 3.0) < 0.005);
+    CHECK(std::abs(*heights[0].agl - 3.0) < kAglToleranceM);
 }
 
 TEST_CASE("沒有值的 height 的位元組照暫定編碼表：22 bytes、agl 填 NaN（M2 spec「暫定編碼」）") {

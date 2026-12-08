@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -47,11 +48,12 @@ Bytes attitude_bytes(std::uint32_t time_boot_ms, const synthetic::Pose& pose) {
     return to_bytes(message);
 }
 
-Bytes position_bytes(std::uint32_t time_boot_ms, const synthetic::Pose& pose) {
+// vx、vy 是 north、east 方向的速度（公尺/秒）
+Bytes position_bytes(std::uint32_t time_boot_ms, const synthetic::Pose& pose, float vx_mps = 0, float vy_mps = 0) {
     mavlink_message_t message{};
     mavlink_msg_local_position_ned_pack(kPx4System, kPx4Component, &message, time_boot_ms,
                                         static_cast<float>(pose.north_m), static_cast<float>(pose.east_m),
-                                        static_cast<float>(pose.down_m), 0, 0, 0);
+                                        static_cast<float>(pose.down_m), vx_mps, vy_mps, 0);
     return to_bytes(message);
 }
 
@@ -300,6 +302,29 @@ TEST_CASE("一個 datagram 裡有好幾則 MAVLink 訊息時每則都收（PX4 �
     REQUIRE(heights.size() == 1);
     REQUIRE(heights[0].agl);
     CHECK(std::abs(*heights[0].agl - 3.0) < 0.005);
+}
+
+// M2 04 送出的只有 height、heartbeat，速度只有這裡看得到：核心收到不是有限值的速度時整筆位置不收
+// （decision_core.h on_position，M1）。速度沒交給核心（或填成 0）時位置會被收下，state 變成 ok。
+// vx、vy 對調要等 M2 05 drop_check 的 moving（§7）才看得到（M2 04 review SP1）
+TEST_CASE("LOCAL_POSITION_NED 的 vx、vy 交給核心：不是有限值時整筆位置不收，state 是 no_px4") {
+    Board board;
+    const synthetic::Pose pose = hover(3.0);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    float vx_mps = 0;
+    float vy_mps = 0;
+    SUBCASE("vx 是 NaN") { vx_mps = nan; }
+    SUBCASE("vy 是 NaN") { vy_mps = nan; }
+
+    board.mavlink(attitude_bytes(990, pose), 0);
+    board.mavlink(position_bytes(990, pose, vx_mps, vy_mps), 0);
+    board.tcp(frame_bytes(1, 1000, pose), 10);
+    board.mavlink(attitude_bytes(1010, pose), 20);
+    board.mavlink(position_bytes(1010, pose, vx_mps, vy_mps), 20);
+    board.tick(20);
+
+    REQUIRE(board.sent.heartbeats().size() == 1);
+    CHECK(name(board.sent.heartbeats()[0].state) == "no_px4");
 }
 
 TEST_CASE("CRC 錯的 MAVLink 訊息不收（網路的資料，C-1）") {

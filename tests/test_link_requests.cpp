@@ -567,3 +567,106 @@ TEST_CASE("server 收到 ack_type 代碼不認得的 ack：解不出來（C-1）
 
     CHECK_FALSE(server_receives(with_byte(ack, kEnvelopeBytes, 4)));
 }
+
+TEST_CASE("同一個推薦請求在下一個事件前到兩次：兩次都有結果，程式不會終止（B-3，review S1／SP1）") {
+    Pair pair;
+    pair.hover(hover(7.5), 1, 1000);
+    const link::ServerLink::Request request = pair.server.suggest();
+
+    // UDP 重複送達：同一個 datagram 到兩次。去重在 M2 06，這裡核心會算兩次（decision_core.h）
+    pair.press(request, 1030);
+    pair.press(request, 1031);
+    pair.tick(1040);
+
+    const std::vector<link::DropSuggestion> results = pair.received<link::DropSuggestion>();
+    REQUIRE(results.size() == 2);
+    for (const link::DropSuggestion& result : results) {
+        CHECK(result.request_id == request.request_id);
+        CHECK(result.request_session_id == kServerSession);
+    }
+}
+
+TEST_CASE("server 重啟後用到同一個 request_id：核心不理新的確認，舊的結果帶舊的 session（§12，review A1）") {
+    Pair pair;
+    pair.hover(hover(3.0), 1, 1000);
+    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    // 收幀途中 server 重啟：新的 session，request_id 從頭開始，剛好跟等待中的一樣
+    link::ServerLink restarted(kServerSession + 1);
+    const link::ServerLink::Request again = restarted.check();
+    REQUIRE(again.request_id == old_id);
+    std::int64_t sim_ms = 1000;
+    for (std::uint32_t frame_id = 2; frame_id <= 11; ++frame_id) {
+        sim_ms += 100;
+        if (frame_id == 4) {
+            pair.press(again, sim_ms - 50);
+        }
+        pair.hover(hover(3.0), frame_id, sim_ms);
+    }
+
+    // 核心把新的確認當成重送不理（decision_core.h），收滿的是舊的那個：結果要帶舊的 session，
+    // 重啟後的 server 才會丟掉它（§9.1 request_session_id、§12）
+    const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
+    REQUIRE(checks.size() == 1);
+    CHECK(checks[0].request_session_id == kServerSession);
+}
+
+TEST_CASE("等待中的確認已經該回時收到新的確認：每個結果帶自己的 session（§12，review A1）") {
+    Pair pair;
+    pair.hover(hover(3.0), 1, 1000);
+    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    pair.tick(1040);
+    // server 重啟，request_id 剛好跟等待中的一樣。到的時候舊的已經過期（data_max_age_ms 500）：
+    // 核心先回舊的，再接受新的（decision_core.h），新的也過期，下一個事件回
+    link::ServerLink restarted(kServerSession + 1);
+    const link::ServerLink::Request again = restarted.check();
+    REQUIRE(again.request_id == old_id);
+    pair.press(again, 1700);
+    // 又重啟一次：新的那個還在等，這個到的時候它也已經過期，核心先回它，再接受這一個
+    link::ServerLink restarted_again(kServerSession + 2);
+    pair.press(restarted_again.check(), 1701);
+    pair.tick(1710);
+
+    const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
+    REQUIRE(checks.size() == 3);
+    CHECK(checks[0].request_session_id == kServerSession);
+    CHECK(checks[1].request_session_id == kServerSession + 1);
+    CHECK(checks[2].request_session_id == kServerSession + 2);
+}
+
+TEST_CASE("沒有等待中的確認時，request_id 跟回過的一樣也是新的請求：結果帶新的 session（§12，review A1）") {
+    Pair pair;
+    pair.hover(hover(3.0), 1, 1000);
+    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    std::int64_t sim_ms = 1000;
+    for (std::uint32_t frame_id = 2; frame_id <= 11; ++frame_id) {
+        sim_ms += 100;
+        pair.hover(hover(3.0), frame_id, sim_ms);
+    }
+    REQUIRE(pair.received<link::DropCheck>().size() == 1);
+    // 回過之後 server 重啟，同一個 request_id；資料已經過期，核心馬上回 no_depth
+    link::ServerLink restarted(kServerSession + 1);
+    const link::ServerLink::Request again = restarted.check();
+    REQUIRE(again.request_id == old_id);
+    pair.press(again, sim_ms + 700);
+    pair.tick(sim_ms + 710);
+
+    const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
+    REQUIRE(checks.size() == 2);
+    CHECK(checks[1].request_session_id == kServerSession + 1);
+}
+
+TEST_CASE("等待中的確認被更大的 request_id 取代：結果帶新的 session（§9.1 request_session_id）") {
+    Pair pair;
+    pair.hover(hover(3.0), 1, 1000);
+    pair.press(pair.server.check(), 1030);
+    // 重啟後的 server 先送過一個推薦，確認的 request_id 比等待中的大，取代它
+    link::ServerLink restarted(kServerSession + 1);
+    restarted.suggest();
+    pair.press(restarted.check(), 1040);
+    pair.tick(1700);
+
+    const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
+    REQUIRE(checks.size() == 1);
+    CHECK(checks[0].request_id == 1);
+    CHECK(checks[0].request_session_id == kServerSession + 1);
+}

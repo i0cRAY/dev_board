@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
-#include <stdexcept>
-#include <string>
 #include <utility>
 #include <variant>
 
@@ -72,45 +70,49 @@ std::vector<Datagram> BoardLink::on_server_datagram(const std::uint8_t* data, st
 // §9.1：請求馬上回 ack。交給核心排到下一個事件：推薦要算一陣子，ack 不能等它（QA S9）
 void BoardLink::HandleServer::operator()(const SuggestRequest& request) const {
     to_server.push_back(link.encode(Ack{AckType::suggest_request, request.request_id}));
-    link.suggestions_asked_.push_back({request.request_id, session_id});
-    link.requests_.push_back({request, now});
+    link.requests_.push_back({request, session_id, now});
 }
 
 void BoardLink::HandleServer::operator()(const CheckRequest& request) const {
     to_server.push_back(link.encode(Ack{AckType::check_request, request.request_id}));
-    link.checks_asked_.push_back({request.request_id, session_id});
-    link.requests_.push_back({request, now});
+    link.requests_.push_back({request, session_id, now});
 }
 
 // 排著的請求照收到的順序、用收到時的「現在」交給核心：核心看到的事件順序和時間跟馬上交給它一樣
 void BoardLink::feed_requests(std::vector<Datagram>& to_server) {
     for (const Queued& queued : requests_) {
-        send_results(std::visit(FeedRequest{*this, queued.now}, queued.request), to_server);
+        std::visit(FeedRequest{*this, queued.session_id, queued.now, to_server}, queued.request);
     }
     requests_.clear();
 }
 
-Results BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
-    return link.core_.on_suggest_request(request, now);
+// 新的推薦請求一定取代等待中的，重送的也重算（decision_core.h）：之後的推薦結果都是這一個的
+void BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
+    link.suggestion_ = {request.request_id, session_id};
+    link.send_results(link.core_.on_suggest_request(request, now), to_server);
 }
 
-Results BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
-    return link.core_.on_check_request(request, now);
+// 核心只接受比等待中的確認大的 request_id；等待中的已經該回時先回它，新的接著等（decision_core.h）
+void BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
+    const Asked prior = link.check_;
+    const bool waiting = link.check_waiting_;
+    const Results results = link.core_.on_check_request(request, now);
+    const bool prior_answered = waiting && results.drop_check && results.drop_check->request_id == prior.request_id;
+    const bool accepted = prior_answered || !waiting || request.request_id > prior.request_id;
+    // 這次回的確認結果是舊的就照 check_ 送出後才換成新的；是新的（資料過期馬上回）就先換
+    if (accepted && !prior_answered) {
+        link.check_ = {request.request_id, session_id};
+        link.check_waiting_ = true;
+    }
+    link.send_results(results, to_server);
+    if (prior_answered) {
+        link.check_ = {request.request_id, session_id};
+        link.check_waiting_ = true;
+    }
 }
 
 // server 收到結果的 ack：用來停止重送結果（§9.1），重送在 M2 06
 void BoardLink::HandleServer::operator()(const Ack&) const {}
-
-std::uint32_t BoardLink::take_session(std::vector<Asked>& asked, std::uint32_t request_id) {
-    const auto found = std::find_if(asked.rbegin(), asked.rend(),
-                                    [request_id](const Asked& a) { return a.request_id == request_id; });
-    if (found == asked.rend()) {
-        throw std::logic_error("核心回了沒收到的請求 " + std::to_string(request_id));
-    }
-    const std::uint32_t session_id = found->session_id;
-    asked.erase(asked.begin(), found.base());
-    return session_id;
-}
 
 void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }
 
@@ -122,12 +124,13 @@ void BoardLink::send_results(const Results& results, std::vector<Datagram>& to_s
         to_server.push_back(encode(Height{results.height->agl}));
     }
     if (const std::optional<dev_board::DropSuggestion>& s = results.drop_suggestion) {
-        to_server.push_back(encode(DropSuggestion{s->request_id, take_session(suggestions_asked_, s->request_id),
-                                                  s->frame_timestamp, s->ok, s->point, s->reason, s->counts}));
+        to_server.push_back(encode(DropSuggestion{s->request_id, suggestion_.session_id, s->frame_timestamp, s->ok,
+                                                  s->point, s->reason, s->counts}));
     }
     if (const std::optional<dev_board::DropCheck>& c = results.drop_check) {
-        to_server.push_back(encode(DropCheck{c->request_id, take_session(checks_asked_, c->request_id),
-                                             c->frame_timestamp, c->ok, c->reason, c->counts}));
+        to_server.push_back(
+            encode(DropCheck{c->request_id, check_.session_id, c->frame_timestamp, c->ok, c->reason, c->counts}));
+        check_waiting_ = false;
     }
 }
 

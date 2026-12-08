@@ -57,7 +57,7 @@ public:
     void on_tcp_connected(Now now);
 
 private:
-    // 收到的請求：結果要帶它的 session_id（§9.1 request_session_id）
+    // 交給核心的請求：結果要帶它的 session_id（§9.1 request_session_id）
     struct Asked {
         std::uint32_t request_id;
         std::uint32_t session_id;
@@ -77,15 +77,18 @@ private:
     // 收到、還沒交給核心的請求
     struct Queued {
         std::variant<SuggestRequest, CheckRequest> request;
+        std::uint32_t session_id;
         Now now;
     };
 
-    // 排著的請求交給核心（std::visit 用）
+    // 排著的請求交給核心，結果接在 to_server 後面（std::visit 用）
     struct FeedRequest {
         BoardLink& link;
+        std::uint32_t session_id;
         Now now;
-        Results operator()(const SuggestRequest& request) const;
-        Results operator()(const CheckRequest& request) const;
+        std::vector<Datagram>& to_server;
+        void operator()(const SuggestRequest& request) const;
+        void operator()(const CheckRequest& request) const;
     };
 
     // 排著的請求交給核心，結果接在 to_server 後面。每個事件一開頭呼叫
@@ -103,9 +106,6 @@ private:
     void send_results(const Results& results, std::vector<Datagram>& to_server);
     // 加上外層欄位（seq 遞增）編成 datagram
     Datagram encode(BoardMessage::Payload payload);
-    // 結果的 request_session_id：最後一個同 request_id 的請求的 session_id。它和它之前收到的都從 asked 移除：
-    // 核心照收到請求的順序回結果，被新請求取代的不會再有結果（decision_core.h）。找不到時丟 std::logic_error
-    static std::uint32_t take_session(std::vector<Asked>& asked, std::uint32_t request_id);
 
     DecisionCore core_;
     depth::Reader depth_;
@@ -113,8 +113,11 @@ private:
     std::uint32_t seq_ = 0;  // 下一則訊息的 seq，所有種類共用一個（§9.1 每個發送端各自遞增）
     std::optional<Now> next_heartbeat_;  // 下一則 heartbeat 最早的時間；還沒送過是空的
     std::vector<Queued> requests_;  // 還沒交給核心的請求，舊的在前
-    std::vector<Asked> suggestions_asked_;  // 還沒送出結果的請求，舊的在前
-    std::vector<Asked> checks_asked_;
+    // 結果是哪個請求的，照核心的約定（decision_core.h）推：不能只看 request_id，server 重啟後
+    // 新的 session 會用到同樣的 request_id（review A1），同一個請求也可能重複送達（review S1）
+    Asked suggestion_{};  // 最後交給核心的推薦請求：新的一定取代舊的，推薦的結果都是它的
+    Asked check_{};  // 核心最後接受的確認請求：確認的結果都是它的
+    bool check_waiting_ = false;  // check_ 還沒回結果
     std::deque<Now> frames_at_;  // 最近從 TCP 切出的每一幀的本機時間，舊的在前
     // §9.1 外層的 timestamp：最後一次已知的 sim time（只來自深度幀和 PX4，最後收到的那一筆），從沒收過是空的
     std::optional<std::uint64_t> sim_time_ms_;

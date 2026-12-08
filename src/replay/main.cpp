@@ -16,14 +16,16 @@
 #include <string>
 #include <vector>
 
+#include <mavlink/common/mavlink.h>
+
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "link/depth_tcp.h"
 #include "program/stop_signal.h"
 #include "synthetic/synthetic_depth.h"
 
-// 回放程式：沒有 Gazebo 時代替橋接程式，當 TCP server 送合成深度（M2 spec「模組」、§4）。
-// 現在只有平地 3 m 的場景、30 FPS；場景、FPS、MAVLink 在 M2 04、07 加
+// 回放程式：沒有 Gazebo 時代替橋接程式和 PX4，當 TCP server 送合成深度、用 UDP 送 MAVLink（M2 spec「模組」、§4）。
+// 現在只有平地 3 m 的場景、30 FPS；場景、FPS、MAVLink 時間偏移在 M2 07 加
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -33,6 +35,12 @@ using Bytes = std::vector<std::uint8_t>;
 constexpr int kFramesPerSecond = 30;
 // 平地 3 m（manual-tests 的 M2 一節）
 constexpr double kHoverHeightM = 3.0;
+// PX4 onboard 模式預設的頻率（§4、M2 spec Q8）
+constexpr int kAttitudePerSecond = 100;
+constexpr int kPositionPerSecond = 30;
+// 跟 PX4 一樣用 autopilot 的 system、component id。開發板不看它們
+constexpr std::uint8_t kPx4System = 1;
+constexpr std::uint8_t kPx4Component = 1;
 
 std::string peer_name(const sockaddr_in& address) {
     char host[INET_ADDRSTRLEN] = {};
@@ -173,6 +181,83 @@ private:
     std::optional<Bytes> waiting_;  // 等著送的最新一幀
 };
 
+// 用 UDP 送 MAVLink 給開發板（代替 PX4 另開的 onboard instance，§4）：送到設定檔的 board_host、mavlink_port
+class MavlinkSender {
+public:
+    explicit MavlinkSender(const dev_board::Config::Network& network) {
+        address_.sin_family = AF_INET;
+        address_.sin_port = htons(static_cast<std::uint16_t>(network.mavlink_port));
+        // load_config 已經確認是 IPv4 位址（A-6）
+        inet_pton(AF_INET, network.board_host.c_str(), &address_.sin_addr);
+        fd_ = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd_ < 0) {
+            throw std::runtime_error(std::string("socket: ") + std::strerror(errno));
+        }
+    }
+    ~MavlinkSender() { close(fd_); }
+    MavlinkSender(const MavlinkSender&) = delete;
+    MavlinkSender& operator=(const MavlinkSender&) = delete;
+
+    // 水平停住：姿態 0、速度 0（manual-tests 的平地場景）
+    void send_attitude(std::uint32_t time_boot_ms) {
+        mavlink_message_t message{};
+        mavlink_msg_attitude_pack(kPx4System, kPx4Component, &message, time_boot_ms, 0, 0, 0, 0, 0, 0);
+        send(message);
+    }
+
+    // NED：down 是負的高度
+    void send_position(std::uint32_t time_boot_ms, const dev_board::synthetic::Pose& pose) {
+        mavlink_message_t message{};
+        mavlink_msg_local_position_ned_pack(kPx4System, kPx4Component, &message, time_boot_ms,
+                                            static_cast<float>(pose.north_m), static_cast<float>(pose.east_m),
+                                            static_cast<float>(pose.down_m), 0, 0, 0);
+        send(message);
+    }
+
+private:
+    // UDP 送不出去就算了（PX4 也是），失敗時印一次，送成功之後再失敗才再印
+    void send(const mavlink_message_t& message) {
+        std::uint8_t bytes[MAVLINK_MAX_PACKET_LEN];
+        const std::uint16_t size = mavlink_msg_to_send_buffer(bytes, &message);
+        const ssize_t sent =
+            sendto(fd_, bytes, size, 0, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_));
+        if (sent < 0 && !failing_) {
+            std::fprintf(stderr, "sendto MAVLink: %s\n", std::strerror(errno));
+        }
+        failing_ = sent < 0;
+    }
+
+    int fd_ = -1;
+    sockaddr_in address_{};
+    bool failing_ = false;
+};
+
+// 固定頻率的時間表：照排定的時間往後排，落後超過一個週期就從現在重排，不連續補
+class Schedule {
+public:
+    Schedule(int per_second, Clock::time_point start)
+        : period_(std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(1)) / per_second), next_(start) {}
+
+    Clock::time_point next() const { return next_; }
+
+    // 到了排定的時間就回傳那個時間（用排定的時間，間隔跟真的來源一樣固定），並排下一次
+    std::optional<Clock::time_point> due(Clock::time_point now) {
+        if (now < next_) {
+            return std::nullopt;
+        }
+        const Clock::time_point scheduled = next_;
+        next_ += period_;
+        if (next_ <= now) {
+            next_ = now + period_;
+        }
+        return scheduled;
+    }
+
+private:
+    Clock::duration period_;
+    Clock::time_point next_;
+};
+
 void run(const dev_board::Config& config) {
     dev_board::synthetic::Pose pose;
     pose.down_m = -kHoverHeightM;
@@ -180,28 +265,35 @@ void run(const dev_board::Config& config) {
         dev_board::synthetic::synthesize_depth(dev_board::synthetic::Scene{}, config.camera, pose);
     const dev_board::Intrinsics& k = config.camera.depth;
     FrameServer server(config.network.depth_port);
-    std::printf("listening on TCP port %d, flat ground %.1f m at %d FPS\n", config.network.depth_port, kHoverHeightM,
-                kFramesPerSecond);
+    MavlinkSender mavlink(config.network);
+    std::printf("listening on TCP port %d, flat ground %.1f m at %d FPS; MAVLink to %s:%d (ATTITUDE %d Hz, "
+                "LOCAL_POSITION_NED %d Hz)\n",
+                config.network.depth_port, kHoverHeightM, kFramesPerSecond, config.network.board_host.c_str(),
+                config.network.mavlink_port, kAttitudePerSecond, kPositionPerSecond);
     std::fflush(stdout);
 
-    // sim time 從啟動算起（毫秒）；幀照時間表排，落後超過一幀就從現在重排，不連續補
-    const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(1)) / kFramesPerSecond;
+    // sim time 從啟動算起（毫秒）：深度幀的 timestamp 和 MAVLink 的 time_boot_ms 同一個零點（§4、M2 spec「模組」）
     const Clock::time_point start = Clock::now();
-    Clock::time_point next_frame = start;
+    const auto sim_time_ms = [start](Clock::time_point at) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(at - start).count();
+    };
+    Schedule frames(kFramesPerSecond, start);
+    Schedule attitudes(kAttitudePerSecond, start);
+    Schedule positions(kPositionPerSecond, start);
     std::uint32_t frame_id = 0;
     while (!dev_board::program::stop_requested()) {
         const Clock::time_point now = Clock::now();
-        if (now >= next_frame) {
-            // 用排定的時間，幀時間的間隔跟相機一樣固定
-            const auto sim_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(next_frame - start).count();
-            server.offer(dev_board::link::encode_depth_frame(
-                dev_board::DepthFrame{frame_id++, static_cast<std::uint64_t>(sim_time_ms), k.width, k.height, depth_mm}));
-            next_frame += period;
-            if (next_frame <= now) {
-                next_frame = now + period;
-            }
+        if (const std::optional<Clock::time_point> at = frames.due(now)) {
+            server.offer(dev_board::link::encode_depth_frame(dev_board::DepthFrame{
+                frame_id++, static_cast<std::uint64_t>(sim_time_ms(*at)), k.width, k.height, depth_mm}));
         }
-        server.serve(next_frame);
+        if (const std::optional<Clock::time_point> at = attitudes.due(now)) {
+            mavlink.send_attitude(static_cast<std::uint32_t>(sim_time_ms(*at)));
+        }
+        if (const std::optional<Clock::time_point> at = positions.due(now)) {
+            mavlink.send_position(static_cast<std::uint32_t>(sim_time_ms(*at)), pose);
+        }
+        server.serve(std::min({frames.next(), attitudes.next(), positions.next()}));
     }
 }
 

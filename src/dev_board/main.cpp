@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +16,7 @@
 
 #include "core/config.h"
 #include "link/board_link.h"
+#include "program/stop_signal.h"
 
 // 開發板程式：讀設定檔、開 socket、單執行緒 poll 迴圈（M2 spec Q2）。通訊的邏輯都在 link，這裡只搬位元組
 namespace {
@@ -25,19 +25,6 @@ using Clock = std::chrono::steady_clock;
 
 // M2 spec「模組」：每 50 ms 時間前進一次
 constexpr std::chrono::milliseconds kTickPeriodMs{50};
-
-volatile std::sig_atomic_t g_stop = 0;
-
-void request_stop(int) { g_stop = 1; }
-
-// Ctrl-C、kill 時讓 poll 中斷、迴圈結束（不設 SA_RESTART）
-void handle_stop_signals() {
-    struct sigaction action {};
-    action.sa_handler = request_stop;
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, nullptr);
-    sigaction(SIGTERM, &action, nullptr);
-}
 
 // §9.1：每次啟動隨機產生
 std::uint32_t random_session_id() {
@@ -89,7 +76,7 @@ void run(const dev_board::Config& config) {
     std::fflush(stdout);
 
     Clock::time_point next_tick = Clock::now();
-    while (!g_stop) {
+    while (!dev_board::program::stop_requested()) {
         const Clock::time_point now = Clock::now();
         if (now >= next_tick) {
             for (const dev_board::link::Datagram& datagram : board.on_tick(now)) {
@@ -114,7 +101,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
         return 2;
     }
-    handle_stop_signals();
+    dev_board::program::handle_stop_signals();
     try {
         run(dev_board::load_config(argv[1]));
     } catch (const dev_board::ConfigError& error) {

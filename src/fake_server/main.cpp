@@ -5,7 +5,6 @@
 
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +17,7 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "link/server_link.h"
+#include "program/stop_signal.h"
 
 // 假 server：收開發板送來的訊息，解碼後印一行並寫檔（M2 spec Q7）。通訊的邏輯在 server 端 link
 namespace {
@@ -29,19 +29,6 @@ constexpr int kStopCheckPeriodMs = 200;
 
 // 一個 datagram 最多 1200 bytes（§9.1），收的緩衝留大一點，太長的照樣收進來再由解碼擋掉
 constexpr std::size_t kReceiveBufferBytes = 2048;
-
-volatile std::sig_atomic_t g_stop = 0;
-
-void request_stop(int) { g_stop = 1; }
-
-// Ctrl-C、kill 時讓 recvfrom 中斷、迴圈結束（不設 SA_RESTART）
-void handle_stop_signals() {
-    struct sigaction action {};
-    action.sa_handler = request_stop;
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, nullptr);
-    sigaction(SIGTERM, &action, nullptr);
-}
 
 // 收開發板訊息的 UDP socket，綁設定檔的 server_port（開發板 → server）
 class BoardSocket {
@@ -123,7 +110,7 @@ void run(const dev_board::Config& config, const std::string& log_path) {
     std::fflush(stdout);
 
     const Clock::time_point start = Clock::now();
-    while (!g_stop) {
+    while (!dev_board::program::stop_requested()) {
         const std::optional<dev_board::link::Datagram> datagram = socket.receive();
         if (!datagram) {
             continue;
@@ -153,7 +140,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s <config.json> <log file>\n", argv[0]);
         return 2;
     }
-    handle_stop_signals();
+    dev_board::program::handle_stop_signals();
     try {
         run(dev_board::load_config(argv[1]), argv[2]);
     } catch (const dev_board::ConfigError& error) {

@@ -69,5 +69,6 @@ qemu-aarch64-static -L ~/toolchains/aarch64-ca73-linux-gnueabihf-10.4.0/aarch64-
 | `src/synthetic/` | 合成深度：不用 Gazebo 產生深度幀，測試和回放程式用 |
 | `src/dev_board/` | 開發板主程式：socket 和 poll 迴圈 |
 | `src/fake_server/` | 假 server：PC 上收開發板的訊息，印出並寫檔 |
+| `src/program/` | 各支程式共用的小工具（停止訊號） |
 | `tests/` | 單元測試 |
 | `third_party/` | 第三方函式庫原始碼 |

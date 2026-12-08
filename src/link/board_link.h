@@ -21,6 +21,8 @@ struct TcpOutcome {
     // 這次切出的完整幀數（只交最新一幀給核心，被丟掉的舊幀也算）。只收到半個表頭時是 0：
     // 開發板程式要等完整的一幀才算連線恢復，不然表頭分兩次送來的錯亂來源每秒會印一次「連上」（M2 03 review 第四輪 A1）
     int frames = 0;
+    // 要送給 server 的 datagram（核心這次回的高度），依序送出
+    std::vector<Datagram> to_server;
     // 資料錯亂：呼叫端要關掉這條連線、重連
     bool reconnect() const { return corrupt_header.has_value(); }
 };
@@ -41,18 +43,34 @@ public:
     // 表頭錯亂（payload_size 跟 width × height × 2 對不上，或尺寸跟設定檔 camera.depth 不同）時要求重連，
     // 這條連線之後收到的位元組都不收，直到 on_tcp_connected
     TcpOutcome on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now);
+    // 收到一個 MAVLink datagram（§4，PX4 onboard instance）：只取 ATTITUDE、LOCAL_POSITION_NED，其他忽略。
+    // 解不出來的位元組也忽略（網路收到的資料，不是呼叫端的錯，C-1）。回傳要送給 server 的 datagram，依序送出
+    std::vector<Datagram> on_mavlink(const std::uint8_t* data, std::size_t size, Now now);
     // 深度的 TCP 連線斷了、重連成功：丟掉切到一半的幀，從下一個表頭開始切
     void on_tcp_disconnected(Now now);
     void on_tcp_connected(Now now);
 
 private:
+    // 姿態、位置交給核心（std::visit 用）
+    struct FeedCore {
+        BoardLink& link;
+        Now now;
+        Results operator()(const Attitude& attitude) const;
+        Results operator()(const Position& position) const;
+    };
+
+    // 核心這次回的結果裡要送給 server 的，接在 to_server 後面
+    void send_results(const Results& results, std::vector<Datagram>& to_server);
+    // 加上外層欄位（seq 遞增）編成 datagram
+    Datagram encode(BoardMessage::Payload payload);
+
     DecisionCore core_;
     depth::Reader depth_;
     std::uint32_t session_id_;
     std::uint32_t seq_ = 0;  // 下一則訊息的 seq，所有種類共用一個（§9.1 每個發送端各自遞增）
     std::optional<Now> next_heartbeat_;  // 下一則 heartbeat 最早的時間；還沒送過是空的
     std::deque<Now> frames_at_;  // 最近從 TCP 切出的每一幀的本機時間，舊的在前
-    // §9.1 外層的 timestamp：最後一次已知的 sim time（只來自深度幀和 PX4），從沒收過是空的
+    // §9.1 外層的 timestamp：最後一次已知的 sim time（只來自深度幀和 PX4，最後收到的那一筆），從沒收過是空的
     std::optional<std::uint64_t> sim_time_ms_;
 };
 

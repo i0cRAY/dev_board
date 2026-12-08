@@ -1,7 +1,10 @@
 #include "link/wire.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <utility>
 #include <variant>
 
@@ -27,6 +30,8 @@ enum class MessageType : std::uint8_t {
 
 // type u8、session_id u32、seq u32、timestamp（旗標 u8＋u64）
 constexpr std::size_t kEnvelopeBytes = 1 + 4 + 4 + 1 + 8;
+// 外層＋agl f32
+constexpr std::size_t kHeightBytes = kEnvelopeBytes + 4;
 // 外層＋state u8、fps u16
 constexpr std::size_t kHeartbeatBytes = kEnvelopeBytes + 1 + 2;
 
@@ -42,6 +47,16 @@ public:
     void u16(std::uint16_t value) { little_endian::put(bytes_, value, 2); }
     void u32(std::uint32_t value) { little_endian::put(bytes_, value, 4); }
     void u64(std::uint64_t value) { little_endian::put(bytes_, value, 8); }
+    // IEEE 754 單精度的位元照 u32 寫
+    void f32(float value) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        u32(bits);
+    }
+    // 浮點數欄位「沒有值」填 NaN（暫定編碼）
+    void optional_f32(const std::optional<double>& value) {
+        f32(value ? static_cast<float>(*value) : std::numeric_limits<float>::quiet_NaN());
+    }
     // 整數欄位前面加旗標；沒有值時旗標 0，數值照樣佔位填 0（固定長度）
     void optional_u64(const std::optional<std::uint64_t>& value) {
         u8(value ? kPresent : kAbsent);
@@ -65,6 +80,19 @@ public:
     std::uint16_t u16() { return static_cast<std::uint16_t>(take(2)); }
     std::uint32_t u32() { return static_cast<std::uint32_t>(take(4)); }
     std::uint64_t u64() { return take(8); }
+    float f32() {
+        const std::uint32_t bits = u32();
+        float value = 0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+    std::optional<double> optional_f32() {
+        const float value = f32();
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
     std::optional<std::uint64_t> optional_u64() {
         const std::uint8_t flag = u8();
         const std::uint64_t value = u64();
@@ -132,20 +160,70 @@ void write_envelope(Writer& writer, MessageType type, const Envelope& envelope) 
     writer.optional_u64(envelope.timestamp_ms);
 }
 
+// 每種 payload 寫成固定長度的一則（暫定編碼）
+struct EncodePayload {
+    const Envelope& envelope;
+
+    Datagram operator()(const Height& height) const {
+        Writer writer(kHeightBytes);
+        write_envelope(writer, MessageType::height, envelope);
+        writer.optional_f32(height.agl);
+        return writer.take();
+    }
+
+    Datagram operator()(const Heartbeat& heartbeat) const {
+        Writer writer(kHeartbeatBytes);
+        write_envelope(writer, MessageType::heartbeat, envelope);
+        writer.u8(*code(heartbeat.state));  // DataState 的成員一定有代碼
+        writer.u16(heartbeat.fps);
+        return writer.take();
+    }
+};
+
 }  // namespace
 
 Datagram encode(const BoardMessage& message) {
-    const auto& heartbeat = std::get<Heartbeat>(message.payload);
-    Writer writer(kHeartbeatBytes);
-    write_envelope(writer, MessageType::heartbeat, message.envelope);
-    writer.u8(*code(heartbeat.state));  // DataState 的成員一定有代碼
-    writer.u16(heartbeat.fps);
-    return writer.take();
+    return std::visit(EncodePayload{message.envelope}, message.payload);
 }
 
+namespace {
+
+// 呼叫前已確認長度；解不出來回空的
+std::optional<BoardMessage::Payload> read_height(Reader& reader) { return Height{reader.optional_f32()}; }
+
+std::optional<BoardMessage::Payload> read_heartbeat(Reader& reader) {
+    const std::optional<DataState> state = data_state(reader.u8());
+    const std::uint16_t fps = reader.u16();
+    if (!state) {
+        return std::nullopt;
+    }
+    return Heartbeat{*state, fps};
+}
+
+// 訊息種類對應的長度和讀法；開發板不送的種類回空的
+struct BoardPayloadFormat {
+    std::size_t bytes;
+    std::optional<BoardMessage::Payload> (*read)(Reader&);
+};
+
+std::optional<BoardPayloadFormat> board_payload_format(std::uint8_t type) {
+    if (type == static_cast<std::uint8_t>(MessageType::height)) {
+        return BoardPayloadFormat{kHeightBytes, read_height};
+    }
+    if (type == static_cast<std::uint8_t>(MessageType::heartbeat)) {
+        return BoardPayloadFormat{kHeartbeatBytes, read_heartbeat};
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 std::optional<BoardMessage> decode_board_message(const Datagram& datagram) {
-    if (datagram.empty() || datagram[0] != static_cast<std::uint8_t>(MessageType::heartbeat) ||
-        datagram.size() != kHeartbeatBytes) {
+    if (datagram.empty()) {
+        return std::nullopt;
+    }
+    const std::optional<BoardPayloadFormat> format = board_payload_format(datagram[0]);
+    if (!format || datagram.size() != format->bytes) {
         return std::nullopt;
     }
     Reader reader(datagram);
@@ -154,12 +232,11 @@ std::optional<BoardMessage> decode_board_message(const Datagram& datagram) {
     message.envelope.session_id = reader.u32();
     message.envelope.seq = reader.u32();
     message.envelope.timestamp_ms = reader.optional_u64();
-    const std::optional<DataState> state = data_state(reader.u8());
-    const std::uint16_t fps = reader.u16();
-    if (!reader.valid() || !state) {
+    std::optional<BoardMessage::Payload> payload = format->read(reader);
+    if (!reader.valid() || !payload) {
         return std::nullopt;
     }
-    message.payload = Heartbeat{*state, fps};
+    message.payload = std::move(*payload);
     return message;
 }
 

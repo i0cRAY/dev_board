@@ -82,8 +82,21 @@ std::string timestamp_text(const std::optional<std::uint64_t>& timestamp_ms) {
     return timestamp_ms ? std::to_string(*timestamp_ms) : "null";
 }
 
+// agl 印到公釐；沒有值印 null（§9.3 的寫法）
+std::string agl_text(const std::optional<double>& agl) {
+    if (!agl) {
+        return "null";
+    }
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.3f", *agl);
+    return text;
+}
+
 // 每種 payload 印成「type 欄位=值…」，enum 用 spec 的字串（核心的 to_string，G-3）
 struct DescribePayload {
+    std::string operator()(const dev_board::link::Height& height) const {
+        return "height agl=" + agl_text(height.agl);
+    }
     std::string operator()(const dev_board::link::Heartbeat& heartbeat) const {
         return "heartbeat state=" + std::string(dev_board::to_string(heartbeat.state)) +
                " fps=" + std::to_string(heartbeat.fps);

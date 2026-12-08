@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <stdexcept>
 #include <vector>
 
 namespace dev_board {
@@ -28,9 +27,8 @@ DepthConnection::DepthConnection(const Config::Network& network, const Config::T
       recv_timeout_(std::chrono::milliseconds(timing.tcp_recv_timeout_ms)) {
     address_.sin_family = AF_INET;
     address_.sin_port = htons(static_cast<std::uint16_t>(network.depth_port));
-    if (inet_pton(AF_INET, network.depth_host.c_str(), &address_.sin_addr) != 1) {
-        throw std::runtime_error("network.depth_host: not an IPv4 address: " + network.depth_host);
-    }
+    // load_config 已經確認是 IPv4 位址（A-6）
+    inet_pton(AF_INET, network.depth_host.c_str(), &address_.sin_addr);
 }
 
 DepthConnection::~DepthConnection() {

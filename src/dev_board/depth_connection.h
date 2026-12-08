@@ -19,7 +19,6 @@ class DepthConnection {
 public:
     using Clock = std::chrono::steady_clock;
 
-    // depth_host 不是 IPv4 位址時丟 std::runtime_error
     DepthConnection(const Config::Network& network, const Config::Timing& timing);
     ~DepthConnection();
     DepthConnection(const DepthConnection&) = delete;

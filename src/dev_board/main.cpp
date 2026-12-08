@@ -39,9 +39,8 @@ public:
     explicit ServerSocket(const dev_board::Config::Network& network) {
         address_.sin_family = AF_INET;
         address_.sin_port = htons(static_cast<std::uint16_t>(network.server_port));
-        if (inet_pton(AF_INET, network.server_host.c_str(), &address_.sin_addr) != 1) {
-            throw std::runtime_error("network.server_host: not an IPv4 address: " + network.server_host);
-        }
+        // load_config 已經確認是 IPv4 位址（A-6）
+        inet_pton(AF_INET, network.server_host.c_str(), &address_.sin_addr);
         fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         if (fd_ < 0) {
             throw std::runtime_error(std::string("socket: ") + std::strerror(errno));

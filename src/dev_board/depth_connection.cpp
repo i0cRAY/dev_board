@@ -113,7 +113,7 @@ void DepthConnection::finish_connect(Clock::time_point now, link::BoardLink& boa
     state_ = State::connected;
     received_at_ = now;
     board.on_tcp_connected(now);
-    if (!quiet_) {
+    if (!last_failure_) {
         print_connected();
     }
 }
@@ -163,8 +163,8 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
         return;
     }
     // 失敗之後第一次收到沒錯亂的資料：這時才算恢復，印一次
-    if (quiet_) {
-        quiet_ = false;
+    if (last_failure_) {
+        last_failure_.reset();
         print_connected();
     }
 }
@@ -190,12 +190,14 @@ void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const 
     if (was_connected) {
         board.on_tcp_disconnected(now);
     }
-    // 已經印過、之後還沒收到正常的資料就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）
-    if (!quiet_) {
-        std::printf("depth: %s %s: %s, retrying every %lld ms\n", was_connected ? "lost" : "cannot reach",
-                    name_.c_str(), reason.c_str(), static_cast<long long>(kReconnectPeriodMs.count()));
+    // 跟上一次印的一樣就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）。
+    // 不一樣就印，先印過「連不上」之後才連上錯亂的來源，錯亂的原因照樣看得到（M2 03 O1，review 複審 A1）
+    const std::string line = std::string("depth: ") + (was_connected ? "lost " : "cannot reach ") + name_ + ": " +
+                             reason + ", retrying every " + std::to_string(kReconnectPeriodMs.count()) + " ms";
+    if (line != last_failure_) {
+        std::printf("%s\n", line.c_str());
         std::fflush(stdout);
-        quiet_ = true;
+        last_failure_ = line;
     }
 }
 

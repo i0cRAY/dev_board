@@ -4,6 +4,7 @@
 #include <netinet/in.h>
 
 #include <chrono>
+#include <optional>
 #include <string>
 
 #include "core/config.h"
@@ -53,8 +54,8 @@ private:
     Clock::time_point attempt_at_{};    // 最近一次開始 connect 的時間
     Clock::time_point next_attempt_{};  // idle 時下一次 connect 的時間
     Clock::time_point received_at_{};   // connected 時最後收到資料（或連上）的時間
-    // 印過失敗、之後還沒收到沒錯亂的資料：連上、失敗都不再印，收到正常資料時印一次「連上」
-    bool quiet_ = false;
+    // 最後印出的失敗訊息，收到沒錯亂的資料後清掉。有值時：同一行不再印、連上也不印，收到正常資料時印一次「連上」
+    std::optional<std::string> last_failure_;
 };
 
 }  // namespace dev_board

@@ -160,7 +160,7 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
     const link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
     if (outcome.reconnect()) {
         // 現在要重連只有表頭錯亂一種原因，corrupt_header 一定有值；reconnect() 加了別的原因時這裡要分開處理
-        drop(now, board, describe_corrupt(*outcome.corrupt_header));
+        drop(now, board, "corrupt frame header", describe_corrupt(*outcome.corrupt_header));
         return;
     }
     // 失敗之後第一次收到沒錯亂的資料：這時才算恢復，印一次
@@ -172,13 +172,14 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
 
 // M2 03 的決定：表頭錯亂的原因要看開發板程式印出的訊息，所以收到的和設定檔的尺寸都印
 std::string DepthConnection::describe_corrupt(const link::DepthHeader& header) const {
-    return "corrupt frame header: got " + std::to_string(header.width) + "x" + std::to_string(header.height) +
+    return "got " + std::to_string(header.width) + "x" + std::to_string(header.height) +
            " payload_size " + std::to_string(header.payload_size) + ", camera.depth is " +
            std::to_string(expected_.width) + "x" + std::to_string(expected_.height) + " payload_size " +
            std::to_string(link::depth_payload_bytes(expected_.width, expected_.height));
 }
 
-void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const std::string& reason) {
+void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const std::string& reason,
+                           const std::string& detail) {
     const bool was_connected = state_ == State::connected;
     if (fd_ >= 0) {
         close(fd_);
@@ -190,12 +191,14 @@ void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const 
     if (was_connected) {
         board.on_tcp_disconnected(now);
     }
-    // 印過的就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）。兩種原因輪流出現
-    // （connect 逾時和 No route to host）也各只印一次（review 第二輪複審 A1）。
+    // 印過的原因就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）。兩種原因輪流出現
+    // （connect 逾時和 No route to host）也各只印一次（review 第二輪複審 A1）。表頭的尺寸放在 detail、不算進原因：
+    // 每次送來的數值都不同的來源也只印一次，記住的原因也不會一直變多（review 第三輪複審 A1）。
     // 沒印過的就印：先印過「連不上」之後才連上錯亂的來源，錯亂的原因照樣看得到（M2 03 O1，QA N1）
-    const std::string line = std::string("depth: ") + (was_connected ? "lost " : "cannot reach ") + name_ + ": " +
-                             reason + ", retrying every " + std::to_string(kReconnectPeriodMs.count()) + " ms";
-    if (printed_failures_.insert(line).second) {
+    const std::string failure = std::string(was_connected ? "lost " : "cannot reach ") + name_ + ": " + reason;
+    if (printed_failures_.insert(failure).second) {
+        const std::string line = "depth: " + failure + (detail.empty() ? "" : ": " + detail) + ", retrying every " +
+                                 std::to_string(kReconnectPeriodMs.count()) + " ms";
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
     }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -106,7 +107,7 @@ void run(const dev_board::Config& config) {
         pollfd ready[] = {depth.poll_entry(), mavlink.poll_entry(), commands.poll_entry()};
         const auto wait =
             std::chrono::ceil<std::chrono::milliseconds>(std::min(next_tick, depth.deadline()) - Clock::now());
-        const int count = poll(ready, 3, static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
+        const int count = poll(ready, std::size(ready), static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
         if (count < 0 && errno != EINTR) {
             std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
         }

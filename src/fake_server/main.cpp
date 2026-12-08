@@ -8,14 +8,17 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include "core/config.h"
 #include "core/decision_core.h"
+#include "link/messages.h"
 #include "link/server_link.h"
 #include "program/session_id.h"
 #include "program/stop_signal.h"
@@ -225,7 +228,7 @@ public:
         while (!dev_board::program::stop_requested()) {
             // stdin 關掉（EOF）之後只收開發板的訊息
             pollfd ready[] = {socket_.poll_entry(), {reading_commands ? STDIN_FILENO : -1, POLLIN, 0}};
-            const int count = poll(ready, 2, kStopCheckPeriodMs);
+            const int count = poll(ready, std::size(ready), kStopCheckPeriodMs);
             if (count < 0 && errno != EINTR) {
                 std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
             }
@@ -279,21 +282,24 @@ private:
         const std::size_t begin = line.find_first_not_of(" \t\r");
         const std::string word =
             begin == std::string::npos ? "" : line.substr(begin, line.find_first_of(" \t\r", begin) - begin);
+        using dev_board::link::AckType;
         if (word == "suggest") {
-            send_request("suggest_request", server_.suggest());
+            send_request(to_string(AckType::suggest_request), "", server_.suggest());
         } else if (word == "next") {
-            send_request("suggest_request exclude_last=true", server_.suggest_another());
+            send_request(to_string(AckType::suggest_request), " exclude_last=true", server_.suggest_another());
         } else if (word == "check") {
-            send_request("check_request", server_.check());
+            send_request(to_string(AckType::check_request), "", server_.check());
         } else if (!word.empty()) {
             std::printf("unknown command '%s'; %s\n", word.c_str(), kCommandHelp);
             std::fflush(stdout);
         }
     }
 
-    void send_request(const char* what, const dev_board::link::ServerLink::Request& request) {
+    // type 是 spec 的訊息名稱（請求的 ack_type 跟它同名，G-3 只寫一份），fields 是接在後面印的欄位
+    void send_request(std::string_view type, const char* fields, const dev_board::link::ServerLink::Request& request) {
         socket_.send(request.datagram);
-        std::printf("[%8.3f s] sent %s request_id=%u\n", elapsed_s(), what, request.request_id);
+        std::printf("[%8.3f s] sent %.*s%s request_id=%u\n", elapsed_s(), static_cast<int>(type.size()), type.data(),
+                    fields, request.request_id);
         std::fflush(stdout);
     }
 

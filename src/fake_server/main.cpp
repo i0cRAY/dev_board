@@ -83,12 +83,15 @@ std::string timestamp_text(const std::optional<std::uint64_t>& timestamp_ms) {
     return timestamp_ms ? std::to_string(*timestamp_ms) : "null";
 }
 
+// agl 印成文字的緩衝：最長的 float（含負號）用 %.3f 印出來是 44 字元，再加結尾的 0
+constexpr std::size_t kAglTextBytes = 48;
+
 // agl 印到公釐；沒有值印 null（§9.3 的寫法）
 std::string agl_text(const std::optional<double>& agl) {
     if (!agl) {
         return "null";
     }
-    char text[32];
+    char text[kAglTextBytes];
     std::snprintf(text, sizeof(text), "%.3f", *agl);
     return text;
 }
@@ -126,11 +129,15 @@ public:
         last_agl_ = height.agl;
     }
 
-    // 距離上一次印超過 kHeightSummaryPeriod、而且這段時間有收到時，印一行並重新計數
+    // 距離上一次印超過 kHeightSummaryPeriod 時印一行並重新計數
     void print_if_due(Clock::time_point now, double elapsed_s) {
-        if (now - printed_at_ < kHeightSummaryPeriod) {
-            return;
+        if (now - printed_at_ >= kHeightSummaryPeriod) {
+            print(now, elapsed_s);
         }
+    }
+
+    // 這段時間有收到就印一行，重新計數。結束時也呼叫，最後不到 1 秒的也印出來（M2 04 review A2）
+    void print(Clock::time_point now, double elapsed_s) {
         if (count_ > 0) {
             std::printf("[%8.3f s] height x%d (agl null x%d), last agl=%s\n", elapsed_s, count_, absent_,
                         agl_text(last_agl_).c_str());
@@ -188,6 +195,8 @@ void run(const dev_board::Config& config, const std::string& log_path) {
             throw std::runtime_error("cannot write " + log_path);
         }
     }
+    const Clock::time_point end = Clock::now();
+    heights.print(end, std::chrono::duration<double>(end - start).count());
 }
 
 }  // namespace

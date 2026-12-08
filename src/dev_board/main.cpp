@@ -53,18 +53,21 @@ public:
     ServerSocket(const ServerSocket&) = delete;
     ServerSocket& operator=(const ServerSocket&) = delete;
 
-    // UDP 送不出去就算了（§9.1），但印出來
-    void send(const dev_board::link::Datagram& datagram) const {
+    // UDP 送不出去就算了（§9.1），但印出來。height 每次時間前進都送（M2 04），一直送不出去時每秒會印
+    // 20～50 行：失敗時只印一次，送成功之後再失敗才再印（M2 04 review A1，回放程式送 MAVLink 也這樣）
+    void send(const dev_board::link::Datagram& datagram) {
         const ssize_t sent = sendto(fd_, datagram.data(), datagram.size(), 0,
                                     reinterpret_cast<const sockaddr*>(&address_), sizeof(address_));
-        if (sent < 0) {
+        if (sent < 0 && !failing_) {
             std::fprintf(stderr, "sendto server: %s\n", std::strerror(errno));
         }
+        failing_ = sent < 0;
     }
 
 private:
     int fd_ = -1;
     sockaddr_in address_{};
+    bool failing_ = false;
 };
 
 // 一個 datagram 最多 MAVLink 2 的一則 280 bytes，PX4 會把幾則湊成一個 UDP 封包：收的緩衝留到 UDP 的上限，
@@ -123,7 +126,7 @@ private:
 
 void run(const dev_board::Config& config) {
     const std::uint32_t session_id = random_session_id();
-    const ServerSocket server(config.network);
+    ServerSocket server(config.network);
     MavlinkSocket mavlink(config.network.mavlink_port);
     dev_board::DepthConnection depth(config);
     dev_board::link::BoardLink board(config, session_id);

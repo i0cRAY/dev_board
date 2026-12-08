@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -56,6 +58,42 @@ Results BoardLink::FeedCore::operator()(const Position& position) const {
     return link.core_.on_position(position, now);
 }
 
+std::vector<Datagram> BoardLink::on_server_datagram(const std::uint8_t* data, std::size_t size, Now now) {
+    std::vector<Datagram> to_server;
+    const std::optional<ServerMessage> message = wire::decode_server_message(Datagram(data, data + size));
+    if (message) {
+        std::visit(HandleServer{*this, message->envelope.session_id, now, to_server}, message->payload);
+    }
+    return to_server;
+}
+
+// §9.1：請求馬上回 ack，再交給核心
+void BoardLink::HandleServer::operator()(const SuggestRequest& request) const {
+    to_server.push_back(link.encode(Ack{AckType::suggest_request, request.request_id}));
+    link.suggestions_asked_.push_back({request.request_id, session_id});
+    link.send_results(link.core_.on_suggest_request(request, now), to_server);
+}
+
+void BoardLink::HandleServer::operator()(const CheckRequest& request) const {
+    to_server.push_back(link.encode(Ack{AckType::check_request, request.request_id}));
+    link.checks_asked_.push_back({request.request_id, session_id});
+    link.send_results(link.core_.on_check_request(request, now), to_server);
+}
+
+// server 收到結果的 ack：用來停止重送結果（§9.1），重送在 M2 06
+void BoardLink::HandleServer::operator()(const Ack&) const {}
+
+std::uint32_t BoardLink::take_session(std::vector<Asked>& asked, std::uint32_t request_id) {
+    const auto found = std::find_if(asked.rbegin(), asked.rend(),
+                                    [request_id](const Asked& a) { return a.request_id == request_id; });
+    if (found == asked.rend()) {
+        throw std::logic_error("核心回了沒收到的請求 " + std::to_string(request_id));
+    }
+    const std::uint32_t session_id = found->session_id;
+    asked.erase(asked.begin(), found.base());
+    return session_id;
+}
+
 void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }
 
 void BoardLink::on_tcp_connected(Now) { depth_.reset(); }
@@ -64,6 +102,14 @@ void BoardLink::on_tcp_connected(Now) { depth_.reset(); }
 void BoardLink::send_results(const Results& results, std::vector<Datagram>& to_server) {
     if (results.height) {
         to_server.push_back(encode(Height{results.height->agl}));
+    }
+    if (const std::optional<dev_board::DropSuggestion>& s = results.drop_suggestion) {
+        to_server.push_back(encode(DropSuggestion{s->request_id, take_session(suggestions_asked_, s->request_id),
+                                                  s->frame_timestamp, s->ok, s->point, s->reason, s->counts}));
+    }
+    if (const std::optional<dev_board::DropCheck>& c = results.drop_check) {
+        to_server.push_back(encode(DropCheck{c->request_id, take_session(checks_asked_, c->request_id),
+                                             c->frame_timestamp, c->ok, c->reason, c->counts}));
     }
 }
 

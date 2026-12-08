@@ -15,6 +15,7 @@
 #include "link/depth_tcp.h"
 #include "link/server_link.h"
 #include "synthetic/synthetic_depth.h"
+#include "link_test_support.h"
 #include "test_support.h"
 
 // MAVLink 進來、height 出去：開發板端 link 收 ATTITUDE、LOCAL_POSITION_NED，核心回的高度送給 server
@@ -26,47 +27,16 @@ namespace {
 
 constexpr const char* kConfigPath = "config/dev_board.json";
 constexpr std::uint32_t kSessionId = 0x12345678;
-// PX4 的 system、component id（MAVLink 的 autopilot）。開發板不看它們
-constexpr std::uint8_t kPx4System = 1;
-constexpr std::uint8_t kPx4Component = 1;
-
 // agl 的容許誤差。合成平地的真值是已知的，誤差只來自深度降採樣成整數公釐、和 height 的 agl 是 f32
 // （3 m 時約 1e-7 m），都比 5 mm 小得多（B-6）
 constexpr double kAglToleranceM = 0.005;
 
-using Bytes = std::vector<std::uint8_t>;
-
 Now at(std::int64_t ms) { return Now{} + std::chrono::milliseconds(ms); }
-
-Bytes to_bytes(const mavlink_message_t& message) {
-    Bytes bytes(MAVLINK_MAX_PACKET_LEN);
-    bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &message));
-    return bytes;
-}
-
-// c_library_v2 編出的 MAVLink datagram（M2 spec Testing Decisions）
-Bytes attitude_bytes(std::uint32_t time_boot_ms, const synthetic::Pose& pose) {
-    mavlink_message_t message{};
-    mavlink_msg_attitude_pack(kPx4System, kPx4Component, &message, time_boot_ms, static_cast<float>(pose.roll),
-                              static_cast<float>(pose.pitch), static_cast<float>(pose.yaw), 0, 0, 0);
-    return to_bytes(message);
-}
-
-// vx、vy 是 north、east 方向的速度（公尺/秒）
-Bytes position_bytes(std::uint32_t time_boot_ms, const synthetic::Pose& pose, float vx_mps = 0, float vy_mps = 0) {
-    mavlink_message_t message{};
-    mavlink_msg_local_position_ned_pack(kPx4System, kPx4Component, &message, time_boot_ms,
-                                        static_cast<float>(pose.north_m), static_cast<float>(pose.east_m),
-                                        static_cast<float>(pose.down_m), vx_mps, vy_mps, 0);
-    return to_bytes(message);
-}
 
 // pose 看到的合成深度包成 TCP 幀
 Bytes frame_bytes(std::uint32_t frame_id, std::uint64_t timestamp_ms, const synthetic::Pose& pose,
                   const Config& config = load_config(kConfigPath), const synthetic::Scene& scene = {}) {
-    const Intrinsics& k = config.camera.depth;
-    return link::encode_depth_frame(
-        DepthFrame{frame_id, timestamp_ms, k.width, k.height, synthetic::synthesize_depth(scene, config.camera, pose)});
+    return depth_frame_bytes(config, frame_id, timestamp_ms, pose, scene);
 }
 
 Bytes concat(const std::vector<Bytes>& parts) {
@@ -82,7 +52,7 @@ class Sent {
 public:
     void add(const std::vector<link::Datagram>& datagrams) {
         for (const link::Datagram& datagram : datagrams) {
-            const std::optional<link::BoardMessage> message = server_.on_datagram(datagram);
+            const std::optional<link::BoardMessage> message = decode(datagram);
             REQUIRE(message);
             messages_.push_back(*message);
         }
@@ -104,7 +74,6 @@ private:
         return found;
     }
 
-    link::ServerLink server_;
     std::vector<link::BoardMessage> messages_;
 };
 
@@ -415,7 +384,7 @@ link::Datagram height_bytes() {
 }  // namespace
 
 TEST_CASE("server 端解得出照暫定編碼表手寫的 height") {
-    const std::optional<link::BoardMessage> message = link::ServerLink{}.on_datagram(height_bytes());
+    const std::optional<link::BoardMessage> message = decode(height_bytes());
 
     REQUIRE(message);
     CHECK(message->envelope.session_id == 0x0A0B0C0D);
@@ -432,7 +401,7 @@ TEST_CASE("agl 是 NaN 的 height 解成沒有值") {
     bytes[20] = 0xC0;
     bytes[21] = 0x7F;
 
-    const std::optional<link::BoardMessage> message = link::ServerLink{}.on_datagram(bytes);
+    const std::optional<link::BoardMessage> message = decode(bytes);
 
     REQUIRE(message);
     CHECK_FALSE(std::get<link::Height>(message->payload).agl);
@@ -444,6 +413,6 @@ TEST_CASE("長度不對的 height 解不出來") {
     link::Datagram longer = height_bytes();
     longer.push_back(0);
 
-    CHECK_FALSE(link::ServerLink{}.on_datagram(shorter));
-    CHECK_FALSE(link::ServerLink{}.on_datagram(longer));
+    CHECK_FALSE(decode(shorter));
+    CHECK_FALSE(decode(longer));
 }

@@ -34,7 +34,7 @@ link::Heartbeat heartbeat_at(link::BoardLink& board, std::int64_t ms,
                              std::optional<std::uint64_t>* timestamp_ms = nullptr) {
     const std::vector<link::Datagram> sent = heartbeats(board.on_tick(at(ms)));
     REQUIRE(sent.size() == 1);
-    const std::optional<link::BoardMessage> message = link::ServerLink{}.on_datagram(sent[0]);
+    const std::optional<link::BoardMessage> message = decode(sent[0]);
     REQUIRE(message);
     REQUIRE(std::holds_alternative<link::Heartbeat>(message->payload));
     if (timestamp_ms) {

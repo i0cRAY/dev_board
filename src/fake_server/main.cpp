@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -65,23 +66,81 @@ std::string timestamp_text(const std::optional<std::uint64_t>& timestamp_ms) {
     return timestamp_ms ? std::to_string(*timestamp_ms) : "null";
 }
 
-// agl 印成文字的緩衝：最長的 float（含負號）用 %.3f 印出來是 44 字元，再加結尾的 0
-constexpr std::size_t kAglTextBytes = 48;
+// 公尺印成文字的緩衝：最長的 float（含負號）用 %.3f 印出來是 44 字元，再加結尾的 0
+constexpr std::size_t kMetresTextBytes = 48;
 
-// agl 印到公釐；沒有值印 null（§9.3 的寫法）
-std::string agl_text(const std::optional<double>& agl) {
-    if (!agl) {
+// 公尺印到公釐；沒有值印 null（§9.3 的寫法）
+std::string metres_text(const std::optional<double>& metres) {
+    if (!metres) {
         return "null";
     }
-    char text[kAglTextBytes];
-    std::snprintf(text, sizeof(text), "%.3f", *agl);
+    char text[kMetresTextBytes];
+    std::snprintf(text, sizeof(text), "%.3f", *metres);
     return text;
 }
 
-// 每種 payload 印成「type 欄位=值…」，enum 用 spec 的字串（核心的 to_string，G-3）
+template <typename Reason>
+std::string reason_text(const std::optional<Reason>& reason) {
+    return reason ? std::string(dev_board::to_string(*reason)) : "null";
+}
+
+// counts 印成 {原因:數量,…}，照 enum 的順序
+template <typename Reason>
+std::string counts_text(const std::map<Reason, int>& counts) {
+    std::string text = "{";
+    for (const auto& [reason, count] : counts) {
+        if (text.size() > 1) {
+            text += ",";
+        }
+        text += std::string(dev_board::to_string(reason)) + ":" + std::to_string(count);
+    }
+    return text + "}";
+}
+
+// 推薦點的位置欄位（§9.2）
+std::string point_text(const dev_board::DropPoint& point) {
+    return " pixel_u=" + std::to_string(point.pixel_u) + " pixel_v=" + std::to_string(point.pixel_v) +
+           " forward_m=" + metres_text(point.forward_m) + " right_m=" + metres_text(point.right_m) +
+           " north_m=" + metres_text(point.north_m) + " east_m=" + metres_text(point.east_m) +
+           " down_m=" + metres_text(point.down_m) + " depth_m=" + metres_text(point.depth_m) +
+           " height_diff_m=" + metres_text(point.height_diff_m);
+}
+
+// 結果共同的欄位（§9.2）
+template <typename Result>
+std::string result_text(const Result& result) {
+    return " request_id=" + std::to_string(result.request_id) +
+           " request_session_id=" + std::to_string(result.request_session_id) +
+           " frame_timestamp=" + timestamp_text(result.frame_timestamp) + " ok=" + (result.ok ? "true" : "false");
+}
+
+// 每種 payload 印成「type 欄位=值…」，enum 用 spec 的字串（核心和 link 的 to_string，G-3）。
+// ok=false 時不印位置欄位、ok=true 時不印 counts（§9.2 不送）
 struct DescribePayload {
+    std::string operator()(const dev_board::link::Ack& ack) const {
+        return "ack ack_type=" + std::string(dev_board::link::to_string(ack.ack_type)) +
+               " request_id=" + std::to_string(ack.request_id);
+    }
+    std::string operator()(const dev_board::link::DropSuggestion& suggestion) const {
+        std::string text = "drop_suggestion" + result_text(suggestion);
+        if (suggestion.point) {
+            text += point_text(*suggestion.point);
+        }
+        text += " reason=" + reason_text(suggestion.reason);
+        if (!suggestion.ok) {
+            text += " counts=" + counts_text(suggestion.counts);
+        }
+        return text;
+    }
+    std::string operator()(const dev_board::link::DropCheck& check) const {
+        std::string text = "drop_check" + result_text(check) + " reason=" + reason_text(check.reason);
+        if (!check.ok) {
+            text += " counts=" + counts_text(check.counts);
+        }
+        return text;
+    }
     std::string operator()(const dev_board::link::Height& height) const {
-        return "height agl=" + agl_text(height.agl);
+        return "height agl=" + metres_text(height.agl);
     }
     std::string operator()(const dev_board::link::Heartbeat& heartbeat) const {
         return "heartbeat state=" + std::string(dev_board::to_string(heartbeat.state)) +
@@ -122,7 +181,7 @@ public:
     void print(Clock::time_point now, double elapsed_s) {
         if (count_ > 0) {
             std::printf("[%8.3f s] height x%d (agl null x%d), last agl=%s\n", elapsed_s, count_, absent_,
-                        agl_text(last_agl_).c_str());
+                        metres_text(last_agl_).c_str());
             std::fflush(stdout);
         }
         printed_at_ = now;
@@ -144,7 +203,7 @@ void run(const dev_board::Config& config, const std::string& log_path) {
     if (!log) {
         throw std::runtime_error("cannot write " + log_path);
     }
-    dev_board::link::ServerLink server;
+    dev_board::link::ServerLink server(0);
     std::printf("listening on UDP port %d, writing %s\n", config.network.server_port, log_path.c_str());
     std::fflush(stdout);
 
@@ -159,7 +218,7 @@ void run(const dev_board::Config& config, const std::string& log_path) {
         if (!datagram) {
             continue;
         }
-        const std::optional<dev_board::link::BoardMessage> message = server.on_datagram(*datagram);
+        const std::optional<dev_board::link::BoardMessage> message = server.on_datagram(*datagram).message;
         if (!message) {
             std::fprintf(stderr, "undecodable datagram: %zu bytes\n", datagram->size());
             continue;

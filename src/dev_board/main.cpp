@@ -15,6 +15,7 @@
 #include <string>
 
 #include "core/config.h"
+#include "dev_board/depth_connection.h"
 #include "link/board_link.h"
 #include "program/stop_signal.h"
 
@@ -67,12 +68,14 @@ private:
 void run(const dev_board::Config& config) {
     const std::uint32_t session_id = random_session_id();
     const ServerSocket server(config.network);
+    dev_board::DepthConnection depth(config.network, config.timing);
     dev_board::link::BoardLink board(config, session_id);
     // 核心要求至少每 timing.interpolation_max_ms 時間前進一次（decision_core.h），設得比 50 ms 小時照它
     const Clock::duration tick_period =
         std::min<Clock::duration>(kTickPeriodMs, std::chrono::milliseconds(config.timing.interpolation_max_ms));
-    std::printf("session_id %u, sending to server %s:%d\n", session_id, config.network.server_host.c_str(),
-                config.network.server_port);
+    std::printf("session_id %u, sending to server %s:%d, depth from %s:%d\n", session_id,
+                config.network.server_host.c_str(), config.network.server_port, config.network.depth_host.c_str(),
+                config.network.depth_port);
     std::fflush(stdout);
 
     Clock::time_point next_tick = Clock::now();
@@ -88,9 +91,15 @@ void run(const dev_board::Config& config) {
                 next_tick = now + tick_period;
             }
         }
-        const auto wait = std::chrono::ceil<std::chrono::milliseconds>(next_tick - Clock::now());
-        // 還沒有要收的 socket（TCP、MAVLink、server 的 UDP 從 M2 03 起加進來），poll 只用來等下一次時間前進
-        poll(nullptr, 0, static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
+        // 同時等 TCP 深度和下一次時間前進（M2 spec Q2 單執行緒 poll）
+        pollfd ready = depth.poll_entry();
+        const auto wait =
+            std::chrono::ceil<std::chrono::milliseconds>(std::min(next_tick, depth.deadline()) - Clock::now());
+        const int count = poll(&ready, 1, static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
+        if (count < 0 && errno != EINTR) {
+            std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
+        }
+        depth.service(count > 0 ? ready.revents : 0, Clock::now(), board);
     }
 }
 

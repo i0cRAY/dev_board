@@ -46,7 +46,7 @@ add_library(dev_board_link STATIC src/link/board_link.cpp src/link/depth_reader.
 target_include_directories(dev_board_link PUBLIC src)
 target_link_libraries(dev_board_link PUBLIC dev_board_core)
 
-add_executable(dev_board src/dev_board/main.cpp)
+add_executable(dev_board src/dev_board/main.cpp src/dev_board/depth_connection.cpp)
 target_link_libraries(dev_board PRIVATE dev_board_link dev_board_core)
 
 # 假 server：收開發板的訊息，印出並寫檔（PC 上用）

@@ -1,6 +1,7 @@
 #include "dev_board/depth_connection.h"
 
 #include <arpa/inet.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -18,9 +19,6 @@ namespace {
 
 // §4：斷線時每 1 秒重連一次（spec 寫死，不在 §11 的參數裡）
 constexpr std::chrono::milliseconds kReconnectPeriodMs{1000};
-
-// 每次 recv 最多讀多少；一次讀不完就再讀，直到 socket 裡沒有資料（§4 每次把收得到的全部讀完）
-constexpr std::size_t kReceiveChunkBytes = 64 * 1024;
 
 }  // namespace
 
@@ -121,17 +119,23 @@ void DepthConnection::finish_connect(Clock::time_point now, link::BoardLink& boa
 }
 
 void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
-    // §4：把 socket 裡收得到的全部讀完再一起交給 link，link 只把最新一幀交給核心
-    std::vector<std::uint8_t> bytes;
-    for (;;) {
-        const std::size_t size = bytes.size();
-        bytes.resize(size + kReceiveChunkBytes);
-        const ssize_t got = recv(fd_, bytes.data() + size, kReceiveChunkBytes, 0);
+    // §4：把 socket 裡收得到的全部讀完再一起交給 link，link 只把最新一幀交給核心。
+    // 「收得到的」是開始讀的這一刻已經在 socket 裡的：對方送得比這裡讀得快時，一直讀到 EAGAIN 會出不了迴圈，
+    // 時間前進和 heartbeat 都輪不到，記憶體也沒有上限（M2 03 QA S13）。最多就是 socket 的接收緩衝那麼大
+    int available = 0;
+    if (ioctl(fd_, FIONREAD, &available) != 0) {
+        drop(now, board, std::string("ioctl FIONREAD: ") + std::strerror(errno));
+        return;
+    }
+    // 0 時也讀一次：poll 說可讀卻沒有資料，是對方關掉或出錯
+    std::vector<std::uint8_t> bytes(std::max(static_cast<std::size_t>(available), std::size_t{1}));
+    std::size_t size = 0;
+    while (size < bytes.size()) {
+        const ssize_t got = recv(fd_, bytes.data() + size, bytes.size() - size, 0);
         if (got > 0) {
-            bytes.resize(size + static_cast<std::size_t>(got));
+            size += static_cast<std::size_t>(got);
             continue;
         }
-        bytes.resize(size);
         if (got == 0) {
             drop(now, board, "closed by peer");
             return;
@@ -144,11 +148,11 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
             return;
         }
     }
-    if (bytes.empty()) {
+    if (size == 0) {
         return;
     }
     received_at_ = now;
-    if (board.on_tcp_bytes(bytes.data(), bytes.size(), now).reconnect) {
+    if (board.on_tcp_bytes(bytes.data(), size, now).reconnect) {
         drop(now, board, "corrupt frame header (payload_size or size does not match camera.depth)");
     }
 }

@@ -216,6 +216,17 @@ TEST_CASE("要求重連時回報錯亂的表頭，開發板程式才印得出收
     CHECK(outcome.corrupt_header->payload_size == 153600);
 }
 
+TEST_CASE("回報這次切出幾個完整的幀：只收到半個表頭是 0，開發板程式要等完整的一幀才算恢復（M2 03 review 第四輪 A1）") {
+    link::BoardLink board(load_config(kConfigPath), kSessionId);
+    const Bytes one = frame_bytes(1, 5000);
+    // 表頭的前 10 bytes：還沒錯亂，也還沒有幀
+    const link::TcpOutcome half = feed(board, slice(one, 0, 10), 0);
+    CHECK_FALSE(half.reconnect());
+    CHECK(half.frames == 0);
+    // 補齊這一幀，再加完整的兩幀：這次切出 3 幀
+    CHECK(feed(board, concat({slice(one, 10, one.size()), frame_bytes(2, 5033), frame_bytes(3, 5066)}), 10).frames == 3);
+}
+
 TEST_CASE("沒有錯亂時不回報表頭") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
 

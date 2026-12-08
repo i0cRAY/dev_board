@@ -163,8 +163,8 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
         drop(now, board, "corrupt frame header", describe_corrupt(*outcome.corrupt_header));
         return;
     }
-    // 失敗之後第一次收到沒錯亂的資料：這時才算恢復，印一次
-    if (!printed_failures_.empty()) {
+    // 失敗之後第一次切出完整的一幀：這時才算恢復，印一次。只收到半個表頭還不算，後半段可能是錯亂的
+    if (outcome.frames > 0 && !printed_failures_.empty()) {
         printed_failures_.clear();
         print_connected();
     }

@@ -18,6 +18,9 @@ namespace dev_board::link {
 struct TcpOutcome {
     // 資料錯亂（§4）時是錯的那個表頭，呼叫端印出來讓人看是哪一邊設錯
     std::optional<DepthHeader> corrupt_header;
+    // 這次切出的完整幀數（只交最新一幀給核心，被丟掉的舊幀也算）。只收到半個表頭時是 0：
+    // 開發板程式要等完整的一幀才算連線恢復，不然表頭分兩次送來的錯亂來源每秒會印一次「連上」（M2 03 review 第四輪 A1）
+    int frames = 0;
     // 資料錯亂：呼叫端要關掉這條連線、重連
     bool reconnect() const { return corrupt_header.has_value(); }
 };

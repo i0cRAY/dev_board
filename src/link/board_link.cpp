@@ -31,7 +31,7 @@ TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, N
         // 核心回的高度等 M2 04 再送給 server
         core_.on_depth(*read.newest, now);
     }
-    return {read.corrupt};
+    return {read.corrupt, read.frames};
 }
 
 void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }

@@ -56,8 +56,8 @@ private:
     Clock::time_point attempt_at_{};    // 最近一次開始 connect 的時間
     Clock::time_point next_attempt_{};  // idle 時下一次 connect 的時間
     Clock::time_point received_at_{};   // connected 時最後收到資料（或連上）的時間
-    // 上次收到沒錯亂的資料之後印過的失敗原因（「lost／cannot reach」＋reason，不含 detail，所以種類有限）。
-    // 印過的不再印、不是空的時連上也不印，收到正常資料時清空並印一次「連上」
+    // 上次切出完整的一幀之後印過的失敗原因（「lost／cannot reach」＋reason，不含 detail，所以種類有限）。
+    // 印過的不再印、不是空的時連上也不印，切出完整的一幀時清空並印一次「連上」
     std::set<std::string> printed_failures_;
 };
 

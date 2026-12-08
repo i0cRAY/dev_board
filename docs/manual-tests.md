@@ -17,19 +17,19 @@
 
 **準備**：一個終端機跑開發板程式，一個跑回放程式，一個跑假 server。回放內容先用合成深度：平地離地 3 m 和 7.5 m。先編譯（README），從專案根目錄執行，Ctrl-C 結束：
 
-- 假 server（先開）：收的 port 是設定檔的 `network.server_port`。每則訊息印一行，前面是啟動後幾秒；同樣的內容（不含時間）寫進第二個參數的檔案。`height` 在螢幕上每秒只印一行摘要（這 1 秒收到幾則、幾則 `agl` 沒有值、最後一則的 `agl`），檔案照樣每則一行（M2 04 O1）
+- 假 server（先開）：收的 port 是設定檔的 `network.server_port`。每則訊息印一行，前面是啟動後幾秒；同樣的內容（不含時間）寫進第二個參數的檔案。`height` 在螢幕上每秒只印一行摘要（這 1 秒收到幾則、幾則 `agl` 沒有值、最後一則的 `agl`），檔案照樣每則一行（M2 04 O1）。在終端機打指令（一行一個）送請求到 `network.board_host`、`command_port`：`suggest`（推薦）、`next`（換一個）、`check`（確認）；送出的請求印 `sent …`，只印不寫檔。收到結果會自動回 ack
 
   ```bash
   build/pc-debug/fake_server config/dev_board.json fake_server.log
   ```
 
-- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送平地 3 m 的合成深度、30 FPS；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點（其他場景、FPS、時間偏移在 M2 07 加）。印出連上、斷線、關掉舊連線
+- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送平地 3 m 的合成深度、30 FPS；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點（其他場景、FPS、時間偏移在 M2 07 加）。第二個參數是平地離地高度（公尺，預設 3，2.3、2.4 用 7.5）。印出連上、斷線、關掉舊連線
 
   ```bash
-  build/pc-debug/replay config/dev_board.json
+  build/pc-debug/replay config/dev_board.json 7.5
   ```
 
-- 開發板程式：送到設定檔的 `network.server_host`、`server_port`，啟動時印出這次的 `session_id`；主動連 `network.depth_host`、`depth_port` 收深度，連不上或斷線時每 1 秒重連，印出連上和斷線的原因；綁 `network.mavlink_port`（預設 14541，14540 是 server 在用）收 MAVLink，只收不送
+- 開發板程式：送到設定檔的 `network.server_host`、`server_port`，綁 `network.command_port` 收 server 的請求，啟動時印出這次的 `session_id`；主動連 `network.depth_host`、`depth_port` 收深度，連不上或斷線時每 1 秒重連，印出連上和斷線的原因；綁 `network.mavlink_port`（預設 14541，14540 是 server 在用）收 MAVLink，只收不送
 
   ```bash
   build/pc-debug/dev_board config/dev_board.json
@@ -154,3 +154,4 @@
 | 2026-12-08 | e03c0d1 | M2 03 重連 | 通過 | Claude 跑（pc-debug），2.14 的「回放程式自動重連，只剩一條連線」部分（`seq`、`request_id` 的部分等 M2 06）：假 server 收到 heartbeat `state=no_px4`、`fps` 30（偶爾 31），`timestamp` 是幀的 sim time；SIGTERM 回放程式 → 開發板印 `closed by peer`，回放程式重開後自動連上；SIGTERM、`kill -9` 開發板再重開 → 回放程式只剩一條連線（`ss` 數 1）；另一個用戶端連進來 → 回放程式關掉舊連線，開發板重連；SIGSTOP 回放程式 4.5 秒 → 開發板印 `no data for 3000 ms` 後重連 |
 | 2026-12-08 | b317029 | 2.14a～2.14d | 通過 | Claude 和 QA 跑（pc-debug＋sanitizer）：2.14a 印 refused、corrupt（320x240 vs 160x120）各一行；2.14b 用 172.17.0.250，15 秒兩行；2.14c 亂碼來源 10 秒、分段表頭 9 秒都只印 `connected`、`lost` 各一次；2.14d `connected` 一次、heartbeat `no_px4 fps=30`，停掉後 `closed by peer`、refused 照印；SIGSTOP 7 秒 `no data for 3000 ms` 一次。印訊息的規則沒有自動化測試（A-1、E-4，M2 03 決定），改到 `src/dev_board/depth_connection.cpp` 時要重跑 |
 | 2026-12-08 | 5ae8213 | 2.2 | 通過 | Claude 跑（pc-debug＋sanitizer），回放 6 秒：開發板印 `MAVLink on UDP port 14541`；回放程式連上後假 server 收到 heartbeat `state=ok`、`fps=30`，`timestamp` 是回放的 sim time；height 摘要每秒 30～31 則、`agl null x0`、`last agl=3.000`，檔案裡 151 則 `agl=3.000`；停掉回放程式後回到 `no_depth`、height 每秒約 20 則 `agl=null`（每 50 ms 一則）。三支程式 SIGTERM 都 exit 0 |
+| 2026-12-08 | 7e81dbb | 2.3～2.5 | 通過 | Claude 跑（pc-debug＋sanitizer），假 server 從 FIFO 讀指令：回放 7.5 m，`suggest` → `ack ack_type=suggest_request`、`drop_suggestion ok=true pixel_u=320 pixel_v=240 forward_m=0.000 right_m=0.000 depth_m=7.500`，`request_session_id` 是假 server 的；`next` → 第二點 `forward_m=-2.250 right_m=0.000`，離第一點 2.25 m；換回放 3 m，`check` → `ack ack_type=check_request` 同一毫秒，0.32 s 後 `drop_check ok=true reason=null`。推薦的 ack 在 pc-debug 晚 260 ms 才到（ack 和結果在核心算完推薦後一起送），pc-release 是 6～10 ms |

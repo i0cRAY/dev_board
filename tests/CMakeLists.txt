@@ -5,6 +5,7 @@ add_executable(dev_board_tests
   test_drop_check.cpp
   test_exclusion.cpp
   test_height.cpp
+  test_link_depth_tcp.cpp
   test_link_heartbeat.cpp
   test_sim_time.cpp
   test_spec_strings.cpp

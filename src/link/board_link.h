@@ -1,14 +1,22 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <vector>
 
 #include "core/config.h"
 #include "core/decision_core.h"
+#include "link/depth_reader.h"
 #include "link/messages.h"
 
 namespace dev_board::link {
+
+// on_tcp_bytes 的結果
+struct TcpOutcome {
+    bool reconnect = false;  // 資料錯亂（§4）：呼叫端要關掉這條連線、重連
+};
 
 // 開發板端的通訊邏輯：拿掉 socket 的開發板程式（M2 spec「模組」）。事件進、要送給 server 的 datagram 出。
 // 跟核心一樣不開 socket、不讀時鐘，「現在」由呼叫端帶進來（CODING_STANDARDS A-1、A-2）
@@ -21,11 +29,24 @@ public:
     // now 不能比上一次小。回傳要送給 server 的 datagram，依序送出
     std::vector<Datagram> on_tick(Now now);
 
+    // 從深度的 TCP 連線收到的位元組（§4），可以在任意位置切開。一次收到好幾幀時只把最新一幀交給核心，
+    // 被丟掉的舊幀也算進 heartbeat 的 fps。呼叫端每次輪到讀取時把 socket 收得到的全部讀完再一起交進來。
+    // 表頭錯亂（payload_size 跟 width × height × 2 對不上，或尺寸跟設定檔 camera.depth 不同）時要求重連，
+    // 這條連線之後收到的位元組都不收，直到 on_tcp_connected
+    TcpOutcome on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now);
+    // 深度的 TCP 連線斷了、重連成功：丟掉切到一半的幀，從下一個表頭開始切
+    void on_tcp_disconnected(Now now);
+    void on_tcp_connected(Now now);
+
 private:
     DecisionCore core_;
+    DepthReader depth_;
     std::uint32_t session_id_;
     std::uint32_t seq_ = 0;  // 下一則訊息的 seq，所有種類共用一個（§9.1 每個發送端各自遞增）
     std::optional<Now> next_heartbeat_;  // 下一則 heartbeat 最早的時間；還沒送過是空的
+    std::deque<Now> frames_at_;  // 最近從 TCP 切出的每一幀的本機時間，舊的在前
+    // §9.1 外層的 timestamp：最後一次已知的 sim time（只來自深度幀和 PX4），從沒收過是空的
+    std::optional<std::uint64_t> sim_time_ms_;
 };
 
 }  // namespace dev_board::link

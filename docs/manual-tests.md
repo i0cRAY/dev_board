@@ -63,6 +63,10 @@
 | 2.12 | 假 server 讓確認 15 掉包，送 16，再讓 15 的重送到 | 只回 16 的結果 |
 | 2.13 | 重啟假 server（`seq`、`request_id` 從頭開始） | 訊息不會被當成重複丟掉 |
 | 2.14 | 重啟開發板程式 | 同上；回放程式自動重連，只剩一條連線 |
+| 2.14a | 開發板先開（沒有深度來源），再開 `camera.depth` 尺寸不同的回放程式 | `cannot reach …` 和 `lost …: corrupt frame header: got …, camera.depth is …`（兩邊尺寸）各印一次，每秒重連不重印（M2 03 O1） |
+| 2.14b | `depth_host` 設成同網段沒開機的位址 | `connect timed out`、`No route to host` 各印一次，不輪流洗版 |
+| 2.14c | 每次連上就送數值不同的亂碼、或把錯亂的表頭分兩次送 | `corrupt frame header` 只印一次，不會每秒交替印 `connected` 和 `lost` |
+| 2.14d | 上面任一種之後換正常回放程式，再停掉 | 切出第一幀時印一次 `connected`；停掉後 `lost`／`cannot reach` 照印 |
 
 ### 回放場景（複驗）
 
@@ -148,3 +152,4 @@
 | 2026-12-07 | fe7ce8f | 2.1 | 通過 | Claude 跑（pc-debug）：假 server 每 1.000 s 收到一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3 遞增；檔案內容跟螢幕一樣（不含時間） |
 | 2026-12-07 | 6e18d5a | 2.1 | 通過 | Claude 跑（pc-debug），review 修正後重跑：每 1.000 s 一則，`state=no_depth`、`timestamp=null`、`fps=0`，`seq` 0～3；檔案跟螢幕一致 |
 | 2026-12-08 | e03c0d1 | M2 03 重連 | 通過 | Claude 跑（pc-debug），2.14 的「回放程式自動重連，只剩一條連線」部分（`seq`、`request_id` 的部分等 M2 06）：假 server 收到 heartbeat `state=no_px4`、`fps` 30（偶爾 31），`timestamp` 是幀的 sim time；SIGTERM 回放程式 → 開發板印 `closed by peer`，回放程式重開後自動連上；SIGTERM、`kill -9` 開發板再重開 → 回放程式只剩一條連線（`ss` 數 1）；另一個用戶端連進來 → 回放程式關掉舊連線，開發板重連；SIGSTOP 回放程式 4.5 秒 → 開發板印 `no data for 3000 ms` 後重連 |
+| 2026-12-08 | b317029 | 2.14a～2.14d | 通過 | Claude 和 QA 跑（pc-debug＋sanitizer）：2.14a 印 refused、corrupt（320x240 vs 160x120）各一行；2.14b 用 172.17.0.250，15 秒兩行；2.14c 亂碼來源 10 秒、分段表頭 9 秒都只印 `connected`、`lost` 各一次；2.14d `connected` 一次、heartbeat `no_px4 fps=30`，停掉後 `closed by peer`、refused 照印；SIGSTOP 7 秒 `no data for 3000 ms` 一次。印訊息的規則沒有自動化測試（A-1、E-4，M2 03 決定），改到 `src/dev_board/depth_connection.cpp` 時要重跑 |

@@ -30,3 +30,8 @@ Blocked by: 01
   - 開發板程式時間前進的週期取 50 ms 和 `timing.interpolation_max_ms` 的較小值（核心要求至少每 `interpolation_max_ms` 一次，設定檔允許設得比 50 小）
 - 02 走不到、等之後的 ticket 才有測試的分支：`state` 是 `ok`（要有深度和 PX4，04）、編碼 `timestamp` 有值（要收到深度幀或 PX4，03、04）
 - Review：第一輪（802126d..966699a）、第二輪（966699a..6c3f52f）都是 Ready，只有 P3。已修：A-1 的圖（S1）、單位後綴（S2）、DataState 代碼改 switch 加編譯時檢查（A2、F1）、假 server 寫檔失敗報錯和 Ctrl-C（A1、A3）、`ok` 的解碼測試（F2）。停止訊號的程式碼兩份（S3）、「照時間表排」的邏輯兩份（S4）等使用者決定。
+
+2026-12-08（使用者決定 review 的 S3、S4）：
+
+- S3（`src/dev_board/main.cpp`、`src/fake_server/main.cpp` 各有一份 `g_stop`、`request_stop`、`handle_stop_signals`）：先接受。03 的回放程式出現第三份時，再抽成各程式共用的小檔。理由：現在只有兩份，第三份出現時才看得出共用的部分該長什麼樣。
+- S4（`src/link/board_link.cpp` 的 heartbeat 排程和 `src/dev_board/main.cpp` 的時間前進排程，都是「照時間表排、落後就從現在重排」）：先接受。05、06 的 300 ms 重送也要排程時，再在 `link` 裡抽一個小型別。理由同上，而且現在抽出來會讓主程式為了 4 行依賴 `link` 的排程工具。

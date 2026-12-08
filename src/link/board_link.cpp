@@ -22,7 +22,7 @@ BoardLink::BoardLink(const Config& config, std::uint32_t session_id)
     : core_(config), depth_(config.camera.depth), session_id_(session_id) {}
 
 TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now) {
-    const DepthReader::Read read = depth_.feed(data, size);
+    const depth::Reader::Read read = depth_.feed(data, size);
     // §9.2 fps：最近 1 秒從 TCP 切出的幀數，被丟掉的舊幀也算（M2 spec「heartbeat」）
     frames_at_.insert(frames_at_.end(), static_cast<std::size_t>(read.frames), now);
     if (read.newest) {

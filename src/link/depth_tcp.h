@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -7,6 +8,9 @@
 
 // 深度幀的 TCP 格式（dev_board_spec.md §4）：每幀 = 20 bytes 表頭＋深度資料，little-endian
 namespace dev_board::link {
+
+// §4 表頭：payload_size u32、frame_id u32、timestamp u64、width u16、height u16
+constexpr std::size_t kDepthHeaderBytes = 20;
 
 // 一幀包成 TCP 上的位元組：表頭一個欄位一個欄位寫（§4），後面接 depth_mm。回放程式和測試用。
 // depth_mm 的長度不是 width × height、或寬高不在 0～65535 時丟 std::invalid_argument

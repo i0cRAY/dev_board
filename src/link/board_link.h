@@ -40,7 +40,7 @@ public:
 
 private:
     DecisionCore core_;
-    DepthReader depth_;
+    depth::Reader depth_;
     std::uint32_t session_id_;
     std::uint32_t seq_ = 0;  // 下一則訊息的 seq，所有種類共用一個（§9.1 每個發送端各自遞增）
     std::optional<Now> next_heartbeat_;  // 下一則 heartbeat 最早的時間；還沒送過是空的

@@ -9,12 +9,12 @@
 #include "core/decision_core.h"
 
 // link 內部用，不是公開介面：從 TCP 收到的位元組切出深度幀（dev_board_spec.md §4 接收端）
-namespace dev_board::link {
+namespace dev_board::link::depth {
 
-class DepthReader {
+class Reader {
 public:
     // expected 是設定檔的 camera.depth：尺寸不同的幀當成資料錯亂（M2 03 的決定）
-    explicit DepthReader(const Intrinsics& expected);
+    explicit Reader(const Intrinsics& expected);
 
     struct Read {
         std::optional<DepthFrame> newest;  // 這次切出的最後一幀；一幀都沒切完是空的
@@ -43,4 +43,4 @@ private:
     std::vector<std::uint8_t> buffer_;  // 還沒切完的位元組，從一個表頭的開頭算起
 };
 
-}  // namespace dev_board::link
+}  // namespace dev_board::link::depth

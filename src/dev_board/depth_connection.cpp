@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace dev_board {
@@ -58,31 +59,33 @@ DepthConnection::Clock::time_point DepthConnection::deadline() const {
     return next_attempt_;
 }
 
-void DepthConnection::service(short revents, Clock::time_point now, link::BoardLink& board) {
+std::vector<link::Datagram> DepthConnection::service(short revents, Clock::time_point now, link::BoardLink& board) {
+    std::vector<link::Datagram> to_server;
     switch (state_) {
         case State::idle:
             if (now >= next_attempt_) {
                 start_connect(now, board);
             }
-            return;
+            break;
         case State::connecting:
             if (revents != 0) {
                 finish_connect(now, board);
             } else if (now >= attempt_at_ + connect_timeout_) {
                 drop(now, board, "connect timed out");
             }
-            return;
+            break;
         case State::connected:
             if (revents != 0) {
-                receive(now, board);
+                receive(now, board, to_server);
             }
             // §4 recv 逾時：網路線被拔掉時 TCP 不會馬上報錯，太久沒收到資料就斷線重連
             if (state_ == State::connected && now >= received_at_ + recv_timeout_) {
                 drop(now, board, "no data for " + std::to_string(recv_timeout_ / std::chrono::milliseconds(1)) +
                                      " ms");
             }
-            return;
+            break;
     }
+    return to_server;
 }
 
 void DepthConnection::start_connect(Clock::time_point now, link::BoardLink& board) {
@@ -123,7 +126,7 @@ void DepthConnection::print_connected() const {
     std::fflush(stdout);
 }
 
-void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
+void DepthConnection::receive(Clock::time_point now, link::BoardLink& board, std::vector<link::Datagram>& to_server) {
     // §4：把 socket 裡收得到的全部讀完再一起交給 link，link 只把最新一幀交給核心。
     // 「收得到的」是開始讀的這一刻已經在 socket 裡的：對方送得比這裡讀得快時，一直讀到 EAGAIN 會出不了迴圈，
     // 時間前進和 heartbeat 都輪不到，記憶體也沒有上限（M2 03 QA S13）。最多就是 socket 的接收緩衝那麼大
@@ -157,7 +160,10 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
         return;
     }
     received_at_ = now;
-    const link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
+    link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
+    // 錯亂的表頭前面已經切出的幀照算（link），它們的高度照樣送
+    to_server.insert(to_server.end(), std::make_move_iterator(outcome.to_server.begin()),
+                     std::make_move_iterator(outcome.to_server.end()));
     if (outcome.reconnect()) {
         // 現在要重連只有表頭錯亂一種原因，corrupt_header 一定有值；reconnect() 加了別的原因時這裡要分開處理
         drop(now, board, "corrupt frame header", describe_corrupt(*outcome.corrupt_header));

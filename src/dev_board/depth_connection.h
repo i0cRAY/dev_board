@@ -6,6 +6,7 @@
 #include <chrono>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "core/config.h"
 #include "link/board_link.h"
@@ -30,15 +31,16 @@ public:
     pollfd poll_entry() const;
     // 下一次要處理的時間：重連、connect 逾時或 recv 逾時。主程式 poll 最多等到這時候
     Clock::time_point deadline() const;
-    // 每次 poll 回來都呼叫：revents 是 poll_entry() 那一格的結果（逾時是 0）
-    void service(short revents, Clock::time_point now, link::BoardLink& board);
+    // 每次 poll 回來都呼叫：revents 是 poll_entry() 那一格的結果（逾時是 0）。
+    // 回傳 link 這次要送給 server 的 datagram（收到的深度幀算出的高度），依序送出
+    std::vector<link::Datagram> service(short revents, Clock::time_point now, link::BoardLink& board);
 
 private:
     enum class State { idle, connecting, connected };
 
     void start_connect(Clock::time_point now, link::BoardLink& board);
     void finish_connect(Clock::time_point now, link::BoardLink& board);
-    void receive(Clock::time_point now, link::BoardLink& board);
+    void receive(Clock::time_point now, link::BoardLink& board, std::vector<link::Datagram>& to_server);
     // 連線中斷（或 connect 失敗）：關掉 socket，排下一次重連。
     // reason 是固定的幾種原因（印過的不再印），detail 是跟著印出來、但不算進「印過沒」的數值，例如表頭的尺寸
     void drop(Clock::time_point now, link::BoardLink& board, const std::string& reason,

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -30,10 +31,6 @@ enum class MessageType : std::uint8_t {
 
 // type u8、session_id u32、seq u32、timestamp（旗標 u8＋u64）
 constexpr std::size_t kEnvelopeBytes = 1 + 4 + 4 + 1 + 8;
-// 外層＋agl f32
-constexpr std::size_t kHeightBytes = kEnvelopeBytes + 4;
-// 外層＋state u8、fps u16
-constexpr std::size_t kHeartbeatBytes = kEnvelopeBytes + 1 + 2;
 
 // 整數欄位「沒有值」的旗標（暫定編碼）
 constexpr std::uint8_t kAbsent = 0;
@@ -153,6 +150,39 @@ std::optional<DataState> data_state(std::uint8_t wire_code) {
     return candidate;
 }
 
+// 每種 payload 的訊息種類、長度和讀寫：編碼、解碼都查這張表，種類和 payload 的對應只寫一次（M2 04 review S6）。
+// read 在呼叫前已確認長度；解不出來回空的
+template <typename Payload>
+struct Format;
+
+template <>
+struct Format<Height> {
+    static constexpr MessageType kType = MessageType::height;
+    // 外層＋agl f32
+    static constexpr std::size_t kBytes = kEnvelopeBytes + 4;
+    static void write(Writer& writer, const Height& height) { writer.optional_f32(height.agl); }
+    static std::optional<Height> read(Reader& reader) { return Height{reader.optional_f32()}; }
+};
+
+template <>
+struct Format<Heartbeat> {
+    static constexpr MessageType kType = MessageType::heartbeat;
+    // 外層＋state u8、fps u16
+    static constexpr std::size_t kBytes = kEnvelopeBytes + 1 + 2;
+    static void write(Writer& writer, const Heartbeat& heartbeat) {
+        writer.u8(*code(heartbeat.state));  // DataState 的成員一定有代碼
+        writer.u16(heartbeat.fps);
+    }
+    static std::optional<Heartbeat> read(Reader& reader) {
+        const std::optional<DataState> state = data_state(reader.u8());
+        const std::uint16_t fps = reader.u16();
+        if (!state) {
+            return std::nullopt;
+        }
+        return Heartbeat{*state, fps};
+    }
+};
+
 void write_envelope(Writer& writer, MessageType type, const Envelope& envelope) {
     writer.u8(static_cast<std::uint8_t>(type));
     writer.u32(envelope.session_id);
@@ -160,84 +190,74 @@ void write_envelope(Writer& writer, MessageType type, const Envelope& envelope) 
     writer.optional_u64(envelope.timestamp_ms);
 }
 
-// 每種 payload 寫成固定長度的一則（暫定編碼）
-struct EncodePayload {
-    const Envelope& envelope;
+// 一則訊息照它 payload 的格式寫成固定長度的 datagram
+template <typename Message>
+Datagram encode_message(const Message& message) {
+    return std::visit(
+        [&message](const auto& payload) {
+            using Payload = std::decay_t<decltype(payload)>;
+            Writer writer(Format<Payload>::kBytes);
+            write_envelope(writer, Format<Payload>::kType, message.envelope);
+            Format<Payload>::write(writer, payload);
+            return writer.take();
+        },
+        message.payload);
+}
 
-    Datagram operator()(const Height& height) const {
-        Writer writer(kHeightBytes);
-        write_envelope(writer, MessageType::height, envelope);
-        writer.optional_f32(height.agl);
-        return writer.take();
+// 種類是 Payload 的話照它的格式讀進 payload。種類不是它時回 false，讓下一種試
+template <typename Payload, typename Variant>
+bool read_if(const Datagram& datagram, Reader& reader, std::optional<Variant>& payload) {
+    if (datagram[0] != static_cast<std::uint8_t>(Format<Payload>::kType)) {
+        return false;
     }
+    if (datagram.size() == Format<Payload>::kBytes) {
+        if (std::optional<Payload> read = Format<Payload>::read(reader)) {
+            payload = std::move(*read);
+        }
+    }
+    return true;
+}
 
-    Datagram operator()(const Heartbeat& heartbeat) const {
-        Writer writer(kHeartbeatBytes);
-        write_envelope(writer, MessageType::heartbeat, envelope);
-        writer.u8(*code(heartbeat.state));  // DataState 的成員一定有代碼
-        writer.u16(heartbeat.fps);
-        return writer.take();
+// Variant 的每一種 payload 都試一次（一個方向會收到的種類）
+template <typename Variant>
+struct PayloadReader;
+
+template <typename... Payloads>
+struct PayloadReader<std::variant<Payloads...>> {
+    static std::optional<std::variant<Payloads...>> read(const Datagram& datagram, Reader& reader) {
+        std::optional<std::variant<Payloads...>> payload;
+        (read_if<Payloads>(datagram, reader, payload) || ...);
+        return payload;
     }
 };
 
-}  // namespace
-
-Datagram encode(const BoardMessage& message) {
-    return std::visit(EncodePayload{message.envelope}, message.payload);
-}
-
-namespace {
-
-// 呼叫前已確認長度；解不出來回空的
-std::optional<BoardMessage::Payload> read_height(Reader& reader) { return Height{reader.optional_f32()}; }
-
-std::optional<BoardMessage::Payload> read_heartbeat(Reader& reader) {
-    const std::optional<DataState> state = data_state(reader.u8());
-    const std::uint16_t fps = reader.u16();
-    if (!state) {
-        return std::nullopt;
-    }
-    return Heartbeat{*state, fps};
-}
-
-// 訊息種類對應的長度和讀法；開發板不送的種類回空的
-struct BoardPayloadFormat {
-    std::size_t bytes;
-    std::optional<BoardMessage::Payload> (*read)(Reader&);
-};
-
-std::optional<BoardPayloadFormat> board_payload_format(std::uint8_t type) {
-    if (type == static_cast<std::uint8_t>(MessageType::height)) {
-        return BoardPayloadFormat{kHeightBytes, read_height};
-    }
-    if (type == static_cast<std::uint8_t>(MessageType::heartbeat)) {
-        return BoardPayloadFormat{kHeartbeatBytes, read_heartbeat};
-    }
-    return std::nullopt;
-}
-
-}  // namespace
-
-std::optional<BoardMessage> decode_board_message(const Datagram& datagram) {
-    if (datagram.empty()) {
-        return std::nullopt;
-    }
-    const std::optional<BoardPayloadFormat> format = board_payload_format(datagram[0]);
-    if (!format || datagram.size() != format->bytes) {
+// 解不出來（太短、長度不對、不認得的訊息種類或代碼）回空的
+template <typename Message>
+std::optional<Message> decode_message(const Datagram& datagram) {
+    if (datagram.size() < kEnvelopeBytes) {
         return std::nullopt;
     }
     Reader reader(datagram);
     reader.u8();
-    BoardMessage message{};
+    Message message{};
     message.envelope.session_id = reader.u32();
     message.envelope.seq = reader.u32();
     message.envelope.timestamp_ms = reader.optional_u64();
-    std::optional<BoardMessage::Payload> payload = format->read(reader);
+    std::optional<typename Message::Payload> payload =
+        PayloadReader<typename Message::Payload>::read(datagram, reader);
     if (!reader.valid() || !payload) {
         return std::nullopt;
     }
     message.payload = std::move(*payload);
     return message;
+}
+
+}  // namespace
+
+Datagram encode(const BoardMessage& message) { return encode_message(message); }
+
+std::optional<BoardMessage> decode_board_message(const Datagram& datagram) {
+    return decode_message<BoardMessage>(datagram);
 }
 
 }  // namespace dev_board::link::wire

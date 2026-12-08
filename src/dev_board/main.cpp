@@ -67,7 +67,7 @@ private:
 void run(const dev_board::Config& config) {
     const std::uint32_t session_id = random_session_id();
     const ServerSocket server(config.network);
-    dev_board::DepthConnection depth(config.network, config.timing);
+    dev_board::DepthConnection depth(config);
     dev_board::link::BoardLink board(config, session_id);
     // 核心要求至少每 timing.interpolation_max_ms 時間前進一次（decision_core.h），設得比 50 ms 小時照它
     const Clock::duration tick_period =

@@ -78,7 +78,7 @@ TEST_CASE("照 §4 表頭手寫的一幀切得出來：fps 1、heartbeat 的 tim
         bytes.push_back(0x0B);
     }
 
-    CHECK_FALSE(feed(board, bytes, 0).reconnect);
+    CHECK_FALSE(feed(board, bytes, 0).reconnect());
     std::optional<std::uint64_t> timestamp_ms;
     const link::Heartbeat heartbeat = heartbeat_at(board, 0, &timestamp_ms);
 
@@ -186,7 +186,7 @@ TEST_CASE("payload_size 跟 width × height × 2 對不上：要求重連，不�
     // 160 × 120 × 2 = 38400，差 2 bytes
     const Bytes bad = with_field(frame_bytes(1, 5000), kPayloadSizeOffset, 38398, 4);
 
-    CHECK(feed(board, bad, 0).reconnect);
+    CHECK(feed(board, bad, 0).reconnect());
     CHECK(heartbeat_at(board, 0).fps == 0);
 }
 
@@ -198,7 +198,28 @@ TEST_CASE("表頭自己對得上、但尺寸跟設定檔 camera.depth 不同：�
     header = with_field(header, kWidthOffset, 320, 2);
     header = with_field(header, kHeightOffset, 240, 2);
 
-    CHECK(feed(board, header, 0).reconnect);
+    CHECK(feed(board, header, 0).reconnect());
+}
+
+TEST_CASE("要求重連時回報錯亂的表頭，開發板程式才印得出收到的尺寸（M2 03 review A1）") {
+    link::BoardLink board(load_config(kConfigPath), kSessionId);
+    Bytes header = slice(frame_bytes(9, 5000), 0, 20);
+    header = with_field(header, kPayloadSizeOffset, 153600, 4);
+    header = with_field(header, kWidthOffset, 320, 2);
+    header = with_field(header, kHeightOffset, 240, 2);
+
+    const link::TcpOutcome outcome = feed(board, header, 0);
+
+    REQUIRE(outcome.corrupt_header);
+    CHECK(outcome.corrupt_header->width == 320);
+    CHECK(outcome.corrupt_header->height == 240);
+    CHECK(outcome.corrupt_header->payload_size == 153600);
+}
+
+TEST_CASE("沒有錯亂時不回報表頭") {
+    link::BoardLink board(load_config(kConfigPath), kSessionId);
+
+    CHECK_FALSE(feed(board, frame_bytes(1, 5000), 0).corrupt_header);
 }
 
 TEST_CASE("只有寬或只有高跟設定檔不同也要求重連") {
@@ -210,15 +231,15 @@ TEST_CASE("只有寬或只有高跟設定檔不同也要求重連") {
     Bytes height = with_field(slice(frame_bytes(1, 5000), 0, 20), kHeightOffset, 121, 2);
     height = with_field(height, kPayloadSizeOffset, 38720, 4);
 
-    CHECK(feed(wider, width, 0).reconnect);
-    CHECK(feed(taller, height, 0).reconnect);
+    CHECK(feed(wider, width, 0).reconnect());
+    CHECK(feed(taller, height, 0).reconnect());
 }
 
 TEST_CASE("錯亂的表頭前面已經收完的幀照算") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
     const Bytes bad = with_field(frame_bytes(2, 5033), kPayloadSizeOffset, 38398, 4);
 
-    CHECK(feed(board, concat({frame_bytes(1, 5000), bad}), 0).reconnect);
+    CHECK(feed(board, concat({frame_bytes(1, 5000), bad}), 0).reconnect());
     std::optional<std::uint64_t> timestamp_ms;
     CHECK(heartbeat_at(board, 0, &timestamp_ms).fps == 1);
     CHECK(timestamp_ms == std::optional<std::uint64_t>(5000));
@@ -227,15 +248,15 @@ TEST_CASE("錯亂的表頭前面已經收完的幀照算") {
 TEST_CASE("要求重連之後，同一條連線再收到的位元組都不收；重連成功後從頭切") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
     const Bytes bad = with_field(frame_bytes(1, 5000), kPayloadSizeOffset, 38398, 4);
-    REQUIRE(feed(board, bad, 0).reconnect);
+    REQUIRE(feed(board, bad, 0).reconnect());
 
     // 錯亂之後的位元組在串流裡的位置對不上，就算看起來像一幀也不收
-    CHECK(feed(board, frame_bytes(2, 5033), 10).reconnect);
+    CHECK(feed(board, frame_bytes(2, 5033), 10).reconnect());
     CHECK(heartbeat_at(board, 10).fps == 0);
 
     board.on_tcp_disconnected(at(20));
     board.on_tcp_connected(at(1020));
-    CHECK_FALSE(feed(board, frame_bytes(3, 6000), 1030).reconnect);
+    CHECK_FALSE(feed(board, frame_bytes(3, 6000), 1030).reconnect());
     std::optional<std::uint64_t> timestamp_ms;
     CHECK(heartbeat_at(board, 1030, &timestamp_ms).fps == 1);
     CHECK(timestamp_ms == std::optional<std::uint64_t>(6000));
@@ -248,7 +269,7 @@ TEST_CASE("切到一半斷線：重連後從新的表頭開始切，不接舊的
     feed(board, slice(old_frame, 0, 30), 0);
     board.on_tcp_disconnected(at(10));
     board.on_tcp_connected(at(1010));
-    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect);
+    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect());
     std::optional<std::uint64_t> timestamp_ms;
 
     CHECK(heartbeat_at(board, 1020, &timestamp_ms).fps == 1);
@@ -260,7 +281,7 @@ TEST_CASE("收到斷線就丟掉切到一半的資料") {
 
     feed(board, slice(frame_bytes(1, 5000), 0, 30), 0);
     board.on_tcp_disconnected(at(10));
-    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect);
+    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect());
 
     CHECK(heartbeat_at(board, 1020).fps == 1);
 }
@@ -270,7 +291,7 @@ TEST_CASE("只收到重連成功（沒先收到斷線）也丟掉切到一半的
 
     feed(board, slice(frame_bytes(1, 5000), 0, 30), 0);
     board.on_tcp_connected(at(1010));
-    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect);
+    CHECK_FALSE(feed(board, frame_bytes(2, 6000), 1020).reconnect());
 
     CHECK(heartbeat_at(board, 1020).fps == 1);
 }

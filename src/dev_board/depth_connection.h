@@ -8,6 +8,7 @@
 
 #include "core/config.h"
 #include "link/board_link.h"
+#include "link/depth_tcp.h"
 
 namespace dev_board {
 
@@ -19,7 +20,7 @@ class DepthConnection {
 public:
     using Clock = std::chrono::steady_clock;
 
-    DepthConnection(const Config::Network& network, const Config::Timing& timing);
+    explicit DepthConnection(const Config& config);
     ~DepthConnection();
     DepthConnection(const DepthConnection&) = delete;
     DepthConnection& operator=(const DepthConnection&) = delete;
@@ -39,9 +40,12 @@ private:
     void receive(Clock::time_point now, link::BoardLink& board);
     // 連線中斷（或 connect 失敗）：關掉 socket，排下一次重連
     void drop(Clock::time_point now, link::BoardLink& board, const std::string& reason);
+    void print_connected() const;
+    std::string describe_corrupt(const link::DepthHeader& header) const;
 
     sockaddr_in address_{};
     std::string name_;  // host:port，印訊息用
+    Intrinsics expected_;  // 設定檔的 camera.depth，表頭錯亂時印出來對照
     Clock::duration connect_timeout_;
     Clock::duration recv_timeout_;
     State state_ = State::idle;
@@ -49,7 +53,8 @@ private:
     Clock::time_point attempt_at_{};    // 最近一次開始 connect 的時間
     Clock::time_point next_attempt_{};  // idle 時下一次 connect 的時間
     Clock::time_point received_at_{};   // connected 時最後收到資料（或連上）的時間
-    bool reported_failure_ = false;     // 連續失敗只印第一次，每秒重連不洗版
+    // 印過失敗、之後還沒收到沒錯亂的資料：連上、失敗都不再印，收到正常資料時印一次「連上」
+    bool quiet_ = false;
 };
 
 }  // namespace dev_board

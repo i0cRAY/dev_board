@@ -9,13 +9,17 @@
 #include "core/config.h"
 #include "core/decision_core.h"
 #include "link/depth_reader.h"
+#include "link/depth_tcp.h"
 #include "link/messages.h"
 
 namespace dev_board::link {
 
 // on_tcp_bytes 的結果
 struct TcpOutcome {
-    bool reconnect = false;  // 資料錯亂（§4）：呼叫端要關掉這條連線、重連
+    // 資料錯亂（§4）時是錯的那個表頭，呼叫端印出來讓人看是哪一邊設錯
+    std::optional<DepthHeader> corrupt_header;
+    // 資料錯亂：呼叫端要關掉這條連線、重連
+    bool reconnect() const { return corrupt_header.has_value(); }
 };
 
 // 開發板端的通訊邏輯：拿掉 socket 的開發板程式（M2 spec「模組」）。事件進、要送給 server 的 datagram 出。

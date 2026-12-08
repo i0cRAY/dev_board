@@ -21,10 +21,12 @@ constexpr std::chrono::milliseconds kReconnectPeriodMs{1000};
 
 }  // namespace
 
-DepthConnection::DepthConnection(const Config::Network& network, const Config::Timing& timing)
-    : name_(network.depth_host + ":" + std::to_string(network.depth_port)),
-      connect_timeout_(std::chrono::milliseconds(timing.tcp_connect_timeout_ms)),
-      recv_timeout_(std::chrono::milliseconds(timing.tcp_recv_timeout_ms)) {
+DepthConnection::DepthConnection(const Config& config)
+    : name_(config.network.depth_host + ":" + std::to_string(config.network.depth_port)),
+      expected_(config.camera.depth),
+      connect_timeout_(std::chrono::milliseconds(config.timing.tcp_connect_timeout_ms)),
+      recv_timeout_(std::chrono::milliseconds(config.timing.tcp_recv_timeout_ms)) {
+    const Config::Network& network = config.network;
     address_.sin_family = AF_INET;
     address_.sin_port = htons(static_cast<std::uint16_t>(network.depth_port));
     // load_config 已經確認是 IPv4 位址（A-6）
@@ -110,8 +112,13 @@ void DepthConnection::finish_connect(Clock::time_point now, link::BoardLink& boa
     }
     state_ = State::connected;
     received_at_ = now;
-    reported_failure_ = false;
     board.on_tcp_connected(now);
+    if (!quiet_) {
+        print_connected();
+    }
+}
+
+void DepthConnection::print_connected() const {
     std::printf("depth: connected to %s\n", name_.c_str());
     std::fflush(stdout);
 }
@@ -150,9 +157,25 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
         return;
     }
     received_at_ = now;
-    if (board.on_tcp_bytes(bytes.data(), size, now).reconnect) {
-        drop(now, board, "corrupt frame header (payload_size or size does not match camera.depth)");
+    const link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
+    if (outcome.corrupt_header) {
+        drop(now, board, describe_corrupt(*outcome.corrupt_header));
+        return;
     }
+    // 失敗之後第一次收到沒錯亂的資料：這時才算恢復，印一次
+    if (quiet_) {
+        quiet_ = false;
+        print_connected();
+    }
+}
+
+// M2 03 的決定：表頭錯亂的原因要看開發板程式印出的訊息，所以收到的和設定檔的尺寸都印
+std::string DepthConnection::describe_corrupt(const link::DepthHeader& header) const {
+    const long long expected_payload = 2LL * expected_.width * expected_.height;
+    return "corrupt frame header: got " + std::to_string(header.width) + "x" + std::to_string(header.height) +
+           " payload_size " + std::to_string(header.payload_size) + ", camera.depth is " +
+           std::to_string(expected_.width) + "x" + std::to_string(expected_.height) + " payload_size " +
+           std::to_string(expected_payload);
 }
 
 void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const std::string& reason) {
@@ -167,11 +190,12 @@ void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const 
     if (was_connected) {
         board.on_tcp_disconnected(now);
     }
-    if (was_connected || !reported_failure_) {
+    // 已經印過、之後還沒收到正常的資料就不再印：連不上、或每次連上都錯亂時，每秒重連不洗版（M2 03 review A1）
+    if (!quiet_) {
         std::printf("depth: %s %s: %s, retrying every %lld ms\n", was_connected ? "lost" : "cannot reach",
                     name_.c_str(), reason.c_str(), static_cast<long long>(kReconnectPeriodMs.count()));
         std::fflush(stdout);
-        reported_failure_ = true;
+        quiet_ = true;
     }
 }
 

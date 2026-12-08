@@ -67,8 +67,8 @@ public:
 
     void set_step(std::int64_t ms) { step_ms_ = ms; }
 
-    // 只送一幀 sim time t 的深度
-    Results frame(const Scene& scene, const Pose& pose, std::uint32_t t) {
+    // 只送一幀 sim time t 的深度（深度幀的時間是 uint64，PX4 的是 u32）
+    Results frame(const Scene& scene, const Pose& pose, std::uint64_t t) {
         return core_.on_depth({++frame_id_, t, config_.camera.depth.width, config_.camera.depth.height,
                                synthetic::synthesize_depth(scene, config_.camera, pose)},
                               at(now_));
@@ -288,4 +288,29 @@ TEST_CASE("sim time: going back drops the frames a check has collected, keeping 
         CHECK(result->frames.size() == 9);
         CHECK(result->counts.empty());
     }
+}
+
+TEST_CASE("sim time: frame times at and above 2^63 ms move forward, not back (M1 review A-1, M2 03 QA X1, review A2)") {
+    // 深度幀的時間是 uint64，TCP 表頭可以送任何值。之前轉成 int64 再減 1000 會溢位，pc-debug 的 UBSan 中止。
+    // §5：比同一來源的上一筆小 1 秒以上才是倒退，所以 2^63 → 2^63 + 33 是往前走，什麼都不清；
+    // 之後回到 5200 的那一幀比上一幀（2^63 + 33）小得多，是倒退：清空 PX4 緩衝。這一幀先等後一筆 PX4（§5 第 2 步，
+    // 最多 interpolation_max_ms），等不到、前面也沒有任何一筆可用，就是 no_px4，沒有 agl。
+    // 如果把 2^63 + 33 誤判成倒退，PX4 的上一筆也會跟著改成 2^63 + 33（roll_back），接著是 PX4 回到 5100 時觸發倒退，
+    // 之後的 PX4 5200、5300 留在緩衝、深度 5200 也不再算倒退，夾得住就會有 agl
+    const Config config = load_config(kConfigPath);
+    Flight flight(config);
+    const std::uint64_t two_63 = std::uint64_t{1} << 63;
+    const Results before = flight.look({}, hover(3.0), 5000);
+    REQUIRE(before.height);
+    REQUIRE(before.height->agl);  // 前提：正常時間的幀內插得到
+
+    flight.frame({}, hover(3.0), two_63);
+    flight.frame({}, hover(3.0), two_63 + 33);
+    const Results back = flight.look({}, hover(3.0), 5200);
+
+    CHECK_FALSE((back.height && back.height->agl));
+    const Results later = flight.tick(config.timing.interpolation_max_ms);
+    REQUIRE(later.height);
+    CHECK(name(later.height->state) == "no_px4");
+    CHECK_FALSE(later.height->agl);
 }

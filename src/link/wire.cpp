@@ -5,6 +5,8 @@
 #include <utility>
 #include <variant>
 
+#include "link/little_endian.h"
+
 // M2 spec「暫定編碼」：little-endian；開頭一個 u8 訊息種類，接著 §9.1 的外層欄位；每種訊息固定長度。
 // 暫定版只在開發板自己的程式之間用，不提給 server 組（M2 spec Q1）
 
@@ -37,9 +39,9 @@ public:
     explicit Writer(std::size_t size) { bytes_.reserve(size); }
 
     void u8(std::uint8_t value) { bytes_.push_back(value); }
-    void u16(std::uint16_t value) { little_endian(value, 2); }
-    void u32(std::uint32_t value) { little_endian(value, 4); }
-    void u64(std::uint64_t value) { little_endian(value, 8); }
+    void u16(std::uint16_t value) { little_endian::put(bytes_, value, 2); }
+    void u32(std::uint32_t value) { little_endian::put(bytes_, value, 4); }
+    void u64(std::uint64_t value) { little_endian::put(bytes_, value, 8); }
     // 整數欄位前面加旗標；沒有值時旗標 0，數值照樣佔位填 0（固定長度）
     void optional_u64(const std::optional<std::uint64_t>& value) {
         u8(value ? kPresent : kAbsent);
@@ -49,12 +51,6 @@ public:
     Datagram take() { return std::move(bytes_); }
 
 private:
-    void little_endian(std::uint64_t value, int count) {
-        for (int i = 0; i < count; ++i) {
-            bytes_.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
-        }
-    }
-
     Datagram bytes_;
 };
 
@@ -66,9 +62,9 @@ public:
     bool valid() const { return valid_; }
 
     std::uint8_t u8() { return bytes_[at_++]; }
-    std::uint16_t u16() { return static_cast<std::uint16_t>(little_endian(2)); }
-    std::uint32_t u32() { return static_cast<std::uint32_t>(little_endian(4)); }
-    std::uint64_t u64() { return little_endian(8); }
+    std::uint16_t u16() { return static_cast<std::uint16_t>(take(2)); }
+    std::uint32_t u32() { return static_cast<std::uint32_t>(take(4)); }
+    std::uint64_t u64() { return take(8); }
     std::optional<std::uint64_t> optional_u64() {
         const std::uint8_t flag = u8();
         const std::uint64_t value = u64();
@@ -82,11 +78,9 @@ public:
     }
 
 private:
-    std::uint64_t little_endian(int count) {
-        std::uint64_t value = 0;
-        for (int i = 0; i < count; ++i) {
-            value |= static_cast<std::uint64_t>(bytes_[at_++]) << (8 * i);
-        }
+    std::uint64_t take(int count) {
+        const std::uint64_t value = little_endian::get(bytes_.data() + at_, count);
+        at_ += static_cast<std::size_t>(count);
         return value;
     }
 

@@ -204,6 +204,15 @@ TEST_CASE("bad fields are rejected and named") {
         j["network"]["server_host"] = "";
         CHECK(mentions(error_of(j), "network.server_host"));
     }
+    // 開發板程式用 IPv4 位址連線，不查 DNS；啟動時就要擋掉（CODING_STANDARDS A-6，M2 03 review S5）
+    SUBCASE("depth host is a name, not an IPv4 address") {
+        j["network"]["depth_host"] = "localhost";
+        CHECK(mentions(error_of(j), "network.depth_host"));
+    }
+    SUBCASE("server host has an octet over 255") {
+        j["network"]["server_host"] = "192.168.0.256";
+        CHECK(mentions(error_of(j), "network.server_host"));
+    }
     SUBCASE("t_cam with two values") {
         j["camera"]["t_cam"] = {0, 0};
         CHECK(mentions(error_of(j), "camera.t_cam"));

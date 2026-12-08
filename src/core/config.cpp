@@ -1,5 +1,7 @@
 #include "core/config.h"
 
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -75,6 +77,16 @@ public:
         return value.get<std::string>();
     }
 
+    // 開發板程式用 IPv4 位址連線，不查 DNS（§4、§9.1 的 IP）。inet_pton 只轉字串，不碰網路
+    std::string ipv4(const std::string& key) {
+        const std::string host = text(key);
+        in_addr address{};
+        if (inet_pton(AF_INET, host.c_str(), &address) != 1) {
+            fail(path_of(key), "must be an IPv4 address like 127.0.0.1");
+        }
+        return host;
+    }
+
     std::array<double, 3> vector3(const std::string& key) {
         const json& value = get(key);
         if (!value.is_array() || value.size() != 3) {
@@ -126,10 +138,10 @@ private:
 
 Config::Network read_network(Section s) {
     Config::Network n{};
-    n.depth_host = s.text("depth_host");
+    n.depth_host = s.ipv4("depth_host");
     n.depth_port = s.port("depth_port");
     n.mavlink_port = s.port("mavlink_port");
-    n.server_host = s.text("server_host");
+    n.server_host = s.ipv4("server_host");
     n.server_port = s.port("server_port");
     n.command_port = s.port("command_port");
     if (n.command_port == n.mavlink_port) {

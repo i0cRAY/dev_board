@@ -243,8 +243,8 @@ private:
     // 機身中心在 position、機頭朝 yaw 時，水平位移 (forward, right) 的世界座標（§8.8）
     static WorldPoint to_world(const Position& position, double yaw, double forward_m, double right_m);
     // 記下一個來源（深度幀或 PX4）收到的時間，比上一筆小 1 秒以上就 roll_back
-    void see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms);
-    void roll_back(std::int64_t time_ms);
+    void see_source_time(std::optional<std::uint64_t>& previous, std::uint64_t time_ms);
+    void roll_back(std::uint64_t time_ms);
     // 記下收到的 sim time
     void see_sim_time(std::uint64_t time_ms);
     // 移除排除清單裡到期的
@@ -270,8 +270,8 @@ private:
     // （§5 的表：no_px4），只有比緩衝早被丟掉的是 dropped。兩種都算「沒有能用的幀」
     enum class Unusable { none, dropped, failed };
     Unusable unusable_ = Unusable::none;
-    std::optional<std::int64_t> depth_time_;  // 上一個深度幀、PX4 訊息（姿態或位置）的時間
-    std::optional<std::int64_t> px4_time_;
+    std::optional<std::uint64_t> depth_time_;  // 上一個深度幀、PX4 訊息（姿態或位置）的時間
+    std::optional<std::uint64_t> px4_time_;
     std::optional<std::uint64_t> sim_time_ms_;  // 最後已知的 sim time：收過的深度幀和 PX4 訊息裡最大的
     std::vector<Exclusion> excluded_;  // 排除清單（§8.8）
     std::optional<WorldPoint> last_suggested_;  // 最近一次 ok=true 的推薦點，被排除之後清掉

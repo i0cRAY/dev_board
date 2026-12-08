@@ -71,7 +71,10 @@ TEST_CASE("shipped config matches spec section 11") {
     CHECK(c.camera.near_m == 0.1);
     CHECK(c.camera.far_m == 20.0);
     CHECK(c.camera.t_cam == std::array<double, 3>{0, 0, 0});
-    CHECK(c.network.mavlink_port == 14540);
+    // 14540 是 server 在用（§4），開發板在 PC 上收 14541
+    CHECK(c.network.mavlink_port == 14541);
+    // 回放程式送 MAVLink、假 server 送請求的目的地（M2 04 使用者決定 O1）
+    CHECK(c.network.board_host == "127.0.0.1");
 }
 
 TEST_CASE("depth intrinsics are the RGB intrinsics scaled by 1/4") {
@@ -209,6 +212,14 @@ TEST_CASE("bad fields are rejected and named") {
         j["network"]["depth_host"] = "localhost";
         CHECK(mentions(error_of(j), "network.depth_host"));
     }
+    SUBCASE("board host is a name, not an IPv4 address") {
+        j["network"]["board_host"] = "localhost";
+        CHECK(mentions(error_of(j), "network.board_host"));
+    }
+    SUBCASE("board host missing") {
+        j["network"].erase("board_host");
+        CHECK(mentions(error_of(j), "network.board_host"));
+    }
     SUBCASE("server host has an octet over 255") {
         j["network"]["server_host"] = "192.168.0.256";
         CHECK(mentions(error_of(j), "network.server_host"));
@@ -299,7 +310,7 @@ TEST_CASE("contradicting fields are rejected") {
         CHECK(mentions(error_of(j), "camera.depth.height"));
     }
     SUBCASE("both UDP listeners on one port") {
-        j["network"]["command_port"] = 14540;
+        j["network"]["command_port"] = j["network"]["mavlink_port"];
         CHECK(mentions(error_of(j), "network.command_port"));
     }
 }

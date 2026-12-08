@@ -144,6 +144,7 @@ Config::Network read_network(Section s) {
     n.server_host = s.ipv4("server_host");
     n.server_port = s.port("server_port");
     n.command_port = s.port("command_port");
+    n.board_host = s.ipv4("board_host");
     if (n.command_port == n.mavlink_port) {
         fail(s.path_of("command_port"), "must differ from mavlink_port (both are UDP listeners)");
     }

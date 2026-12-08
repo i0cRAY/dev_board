@@ -11,6 +11,7 @@
 #include "core/config.h"
 #include "link/board_link.h"
 #include "link/server_link.h"
+#include "link_test_support.h"
 #include "test_support.h"
 
 // heartbeat：開發板端 link 送、server 端 link 收（dev_board_spec.md §9.1、§9.2，M2 02）
@@ -30,7 +31,7 @@ TEST_CASE("沒有資料時 heartbeat 是 no_depth、timestamp 沒有值、fps 0�
     link::BoardLink board(load_config(kConfigPath), kSessionId);
     link::ServerLink server;
 
-    const std::vector<link::Datagram> sent = board.on_tick(at(0));
+    const std::vector<link::Datagram> sent = heartbeats(board.on_tick(at(0)));
 
     REQUIRE(sent.size() == 1);
     const std::optional<link::BoardMessage> message = server.on_datagram(sent[0]);
@@ -45,12 +46,12 @@ TEST_CASE("沒有資料時 heartbeat 是 no_depth、timestamp 沒有值、fps 0�
 
 namespace {
 
-// 從 from_ms 到 to_ms（含）每 step_ms 時間前進一次，回傳途中送出的 datagram
+// 從 from_ms 到 to_ms（含）每 step_ms 時間前進一次，回傳途中送出的 heartbeat
 std::vector<link::Datagram> run(link::BoardLink& board, std::int64_t from_ms, std::int64_t to_ms,
                                 std::int64_t step_ms) {
     std::vector<link::Datagram> sent;
     for (std::int64_t ms = from_ms; ms <= to_ms; ms += step_ms) {
-        for (link::Datagram& datagram : board.on_tick(at(ms))) {
+        for (link::Datagram& datagram : heartbeats(board.on_tick(at(ms)))) {
             sent.push_back(std::move(datagram));
         }
     }
@@ -71,52 +72,60 @@ TEST_CASE("heartbeat 1 Hz：上一則之後 1000 ms 才送下一則（§9.2）")
 TEST_CASE("時間前進晚到時，heartbeat 照原本的時間表送，不會越來越晚（§9.2 1 Hz）") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
 
-    CHECK(board.on_tick(at(0)).size() == 1);
-    CHECK(board.on_tick(at(1001)).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(0))).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(1001))).size() == 1);
     // 從 1000 ms 排下去是 2000 ms，不是 2001 ms
-    CHECK(board.on_tick(at(2000)).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(2000))).size() == 1);
 }
 
 TEST_CASE("時間前進中斷很久之後只送一則 heartbeat，1 秒後才送下一則") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
 
-    CHECK(board.on_tick(at(0)).size() == 1);
-    CHECK(board.on_tick(at(3500)).size() == 1);
-    CHECK(board.on_tick(at(3550)).size() == 0);
-    CHECK(board.on_tick(at(4499)).size() == 0);
-    CHECK(board.on_tick(at(4500)).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(0))).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(3500))).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(3550))).size() == 0);
+    CHECK(heartbeats(board.on_tick(at(4499))).size() == 0);
+    CHECK(heartbeats(board.on_tick(at(4500))).size() == 1);
 }
 
 TEST_CASE("中斷剛好一個週期以上時也從現在重排：落在排定時間上的那一則之後不會馬上再送") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
 
-    CHECK(board.on_tick(at(0)).size() == 1);
-    CHECK(board.on_tick(at(2000)).size() == 1);  // 排定 1000，往後排是 2000，剛好等於現在
-    CHECK(board.on_tick(at(2050)).size() == 0);
-    CHECK(board.on_tick(at(3000)).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(0))).size() == 1);
+    CHECK(heartbeats(board.on_tick(at(2000))).size() == 1);  // 排定 1000，往後排是 2000，剛好等於現在
+    CHECK(heartbeats(board.on_tick(at(2050))).size() == 0);
+    CHECK(heartbeats(board.on_tick(at(3000))).size() == 1);
 }
 
-TEST_CASE("每則 heartbeat 的 seq 比上一則多 1（§9.1 每個發送端各自遞增）") {
+TEST_CASE("每則送出的訊息 seq 都比上一則多 1，heartbeat 和 height 共用（§9.1 每個發送端各自遞增）") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
     link::ServerLink server;
 
-    const std::vector<link::Datagram> sent = run(board, 0, 2000, 50);
+    // 沒有資料：每次時間前進都送一則沒有值的 height（M2 04），第 0、1000、2000 ms 再各加一則 heartbeat
+    std::vector<link::Datagram> sent;
+    for (std::int64_t ms = 0; ms <= 2000; ms += 50) {
+        for (link::Datagram& datagram : board.on_tick(at(ms))) {
+            sent.push_back(std::move(datagram));
+        }
+    }
 
-    REQUIRE(sent.size() == 3);
+    REQUIRE(sent.size() == 41 + 3);
     std::vector<std::uint32_t> seqs;
     for (const link::Datagram& datagram : sent) {
         const std::optional<link::BoardMessage> message = server.on_datagram(datagram);
         REQUIRE(message);
         seqs.push_back(message->envelope.seq);
     }
-    CHECK(seqs[1] == seqs[0] + 1);
-    CHECK(seqs[2] == seqs[1] + 1);
+    for (std::size_t i = 1; i < seqs.size(); ++i) {
+        CAPTURE(i);
+        CHECK(seqs[i] == seqs[i - 1] + 1);
+    }
 }
 
 TEST_CASE("heartbeat 的位元組照暫定編碼表：21 bytes、little-endian（M2 spec「暫定編碼」）") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
 
-    const std::vector<link::Datagram> sent = board.on_tick(at(0));
+    const std::vector<link::Datagram> sent = heartbeats(board.on_tick(at(0)));
 
     REQUIRE(sent.size() == 1);
     const link::Datagram& bytes = sent[0];

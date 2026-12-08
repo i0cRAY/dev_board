@@ -29,6 +29,8 @@ struct Config {
         std::string server_host;
         int server_port;   // UDP，開發板 → server
         int command_port;  // UDP，server → 開發板
+        // 開發板自己的 IPv4 位址：回放程式送 MAVLink、假 server 送請求的目的地。開發板程式自己不用
+        std::string board_host;
     } network;
 
     struct Camera {

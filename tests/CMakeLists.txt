@@ -7,6 +7,7 @@ add_executable(dev_board_tests
   test_height.cpp
   test_link_depth_tcp.cpp
   test_link_heartbeat.cpp
+  test_link_mavlink_height.cpp
   test_sim_time.cpp
   test_spec_strings.cpp
   test_stale_data.cpp

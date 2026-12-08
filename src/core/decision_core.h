@@ -143,7 +143,9 @@ class DecisionCore {
 public:
     explicit DecisionCore(const Config& config);
 
+    // roll、pitch、yaw 有一個超過 ±π（多留一點給 float 的誤差；含 NaN、inf）時整筆不收：跟沒收到這一筆一樣
     Results on_attitude(const Attitude& attitude, Now now);
+    // 位置、速度（north、east、down、vx、vy）有一個不是有限值時整筆不收：跟沒收到這一筆一樣
     Results on_position(const Position& position, Now now);
     // 姿態、位置還夾不住這一幀時最多等 timing.interpolation_max_ms；等待中的幀不會被取代，
     // 它後面只留最新的一幀。資料過期或內插不到時高度是空的。

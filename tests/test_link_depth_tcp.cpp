@@ -12,6 +12,7 @@
 #include "link/depth_tcp.h"
 #include "link/server_link.h"
 #include "synthetic/synthetic_depth.h"
+#include "link_test_support.h"
 #include "test_support.h"
 
 // 深度幀從 TCP 進來：開發板端 link 切幀、只把最新一幀交給核心、heartbeat 的 fps 和 state
@@ -31,7 +32,7 @@ Now at(std::int64_t ms) { return Now{} + std::chrono::milliseconds(ms); }
 // 時間前進一次，取這次送出的 heartbeat（測試會在 heartbeat 該送的時間呼叫）
 link::Heartbeat heartbeat_at(link::BoardLink& board, std::int64_t ms,
                              std::optional<std::uint64_t>* timestamp_ms = nullptr) {
-    const std::vector<link::Datagram> sent = board.on_tick(at(ms));
+    const std::vector<link::Datagram> sent = heartbeats(board.on_tick(at(ms)));
     REQUIRE(sent.size() == 1);
     const std::optional<link::BoardMessage> message = link::ServerLink{}.on_datagram(sent[0]);
     REQUIRE(message);

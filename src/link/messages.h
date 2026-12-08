@@ -21,6 +21,11 @@ struct Envelope {
     std::optional<std::uint64_t> timestamp_ms;  // 最後已知的 sim time；從沒收過是空的
 };
 
+// §9.2 `height` 的 payload。核心的 dev_board::Height 另外帶資料狀態，送出時不帶
+struct Height {
+    std::optional<double> agl;  // 公尺；量不到或資料不能用時是空的
+};
+
 // §9.2 `heartbeat` 的 payload
 struct Heartbeat {
     DataState state;
@@ -30,7 +35,8 @@ struct Heartbeat {
 // 開發板送給 server 的一則訊息
 struct BoardMessage {
     Envelope envelope;
-    std::variant<Heartbeat> payload;
+    using Payload = std::variant<Height, Heartbeat>;
+    Payload payload;
 };
 
 }  // namespace dev_board::link

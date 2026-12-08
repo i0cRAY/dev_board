@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <utility>
+#include <variant>
 
+#include "link/px4_mavlink.h"
 #include "link/wire.h"
 
 namespace dev_board::link {
@@ -23,25 +26,57 @@ BoardLink::BoardLink(const Config& config, std::uint32_t session_id)
 
 TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now) {
     const depth::Reader::Read read = depth_.feed(data, size);
+    TcpOutcome outcome{read.corrupt, read.frames, {}};
     // §9.2 fps：最近 1 秒從 TCP 切出的幀數，被丟掉的舊幀也算（M2 spec「heartbeat」）
     frames_at_.insert(frames_at_.end(), static_cast<std::size_t>(read.frames), now);
     if (read.newest) {
         // §9.1 timestamp：最後一次已知的 sim time
         sim_time_ms_ = read.newest->timestamp_ms;
-        // 核心回的高度等 M2 04 再送給 server
-        core_.on_depth(*read.newest, now);
+        send_results(core_.on_depth(*read.newest, now), outcome.to_server);
     }
-    return {read.corrupt, read.frames};
+    return outcome;
+}
+
+std::vector<Datagram> BoardLink::on_mavlink(const std::uint8_t* data, std::size_t size, Now now) {
+    std::vector<Datagram> to_server;
+    for (const px4::Sample& sample : px4::parse(data, size)) {
+        send_results(std::visit(FeedCore{*this, now}, sample), to_server);
+    }
+    return to_server;
+}
+
+Results BoardLink::FeedCore::operator()(const Attitude& attitude) const {
+    // §9.1 timestamp：最後一次已知的 sim time，PX4 的時間跟深度幀同一個零點
+    link.sim_time_ms_ = attitude.time_boot_ms;
+    return link.core_.on_attitude(attitude, now);
+}
+
+Results BoardLink::FeedCore::operator()(const Position& position) const {
+    link.sim_time_ms_ = position.time_boot_ms;
+    return link.core_.on_position(position, now);
 }
 
 void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }
 
 void BoardLink::on_tcp_connected(Now) { depth_.reset(); }
 
+// M2 spec「height」：核心回一個高度就送一個，不另外限速
+void BoardLink::send_results(const Results& results, std::vector<Datagram>& to_server) {
+    if (results.height) {
+        to_server.push_back(encode(Height{results.height->agl}));
+    }
+}
+
+Datagram BoardLink::encode(BoardMessage::Payload payload) {
+    return wire::encode(BoardMessage{{session_id_, seq_++, sim_time_ms_}, std::move(payload)});
+}
+
 std::vector<Datagram> BoardLink::on_tick(Now now) {
     const Results results = core_.on_tick(now);
+    std::vector<Datagram> to_server;
+    send_results(results, to_server);
     if (next_heartbeat_ && now < *next_heartbeat_) {
-        return {};
+        return to_server;
     }
     // 從上一次排定的時間往後排：時間前進每次晚一點時，間隔不會跟著變長。
     // 時間前進中斷超過一個週期時從現在重排，不補送
@@ -58,8 +93,8 @@ std::vector<Datagram> BoardLink::on_tick(Now now) {
     // 暫定編碼的 fps 是 u16：超過上限送上限，不繞回小的數字
     const auto fps = static_cast<std::uint16_t>(
         std::min<std::size_t>(frames_at_.size(), std::numeric_limits<std::uint16_t>::max()));
-    const BoardMessage heartbeat{{session_id_, seq_++, sim_time_ms_}, Heartbeat{state, fps}};
-    return {wire::encode(heartbeat)};
+    to_server.push_back(encode(Heartbeat{state, fps}));
+    return to_server;
 }
 
 }  // namespace dev_board::link

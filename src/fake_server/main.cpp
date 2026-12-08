@@ -19,7 +19,8 @@
 #include "link/server_link.h"
 #include "program/stop_signal.h"
 
-// 假 server：收開發板送來的訊息，解碼後印一行並寫檔（M2 spec Q7）。通訊的邏輯在 server 端 link
+// 假 server：收開發板送來的訊息，解碼後印一行並寫檔（M2 spec Q7）。height 在螢幕上每秒只印一行摘要，
+// 檔案照樣每則一行（M2 04 使用者決定 O1）。通訊的邏輯在 server 端 link
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -111,6 +112,42 @@ std::string describe(const dev_board::link::BoardMessage& message) {
            " timestamp=" + timestamp_text(message.envelope.timestamp_ms);
 }
 
+// height 的螢幕摘要多久印一次（M2 04 使用者決定 O1：螢幕每秒一行，檔案每則一行）
+constexpr std::chrono::seconds kHeightSummaryPeriod{1};
+
+// 一段時間內收到的 height：螢幕只印摘要，正常時一秒約 30 則，逐則印會把 heartbeat 洗掉（M2 spec Q7）
+class HeightSummary {
+public:
+    void add(const dev_board::link::Height& height) {
+        ++count_;
+        if (!height.agl) {
+            ++absent_;
+        }
+        last_agl_ = height.agl;
+    }
+
+    // 距離上一次印超過 kHeightSummaryPeriod、而且這段時間有收到時，印一行並重新計數
+    void print_if_due(Clock::time_point now, double elapsed_s) {
+        if (now - printed_at_ < kHeightSummaryPeriod) {
+            return;
+        }
+        if (count_ > 0) {
+            std::printf("[%8.3f s] height x%d (agl null x%d), last agl=%s\n", elapsed_s, count_, absent_,
+                        agl_text(last_agl_).c_str());
+            std::fflush(stdout);
+        }
+        printed_at_ = now;
+        count_ = 0;
+        absent_ = 0;
+    }
+
+private:
+    Clock::time_point printed_at_{};
+    int count_ = 0;
+    int absent_ = 0;
+    std::optional<double> last_agl_;
+};
+
 void run(const dev_board::Config& config, const std::string& log_path) {
     // 先綁 port 再開檔：已經有假 server 在跑時，綁不到就結束，不會清掉它正在寫的檔案
     const BoardSocket socket(config.network.server_port);
@@ -123,8 +160,13 @@ void run(const dev_board::Config& config, const std::string& log_path) {
     std::fflush(stdout);
 
     const Clock::time_point start = Clock::now();
+    HeightSummary heights;
     while (!dev_board::program::stop_requested()) {
         const std::optional<dev_board::link::Datagram> datagram = socket.receive();
+        const Clock::time_point now = Clock::now();
+        // 啟動後幾秒，螢幕上看頻率用；檔案不加
+        const double elapsed_s = std::chrono::duration<double>(now - start).count();
+        heights.print_if_due(now, elapsed_s);
         if (!datagram) {
             continue;
         }
@@ -134,10 +176,12 @@ void run(const dev_board::Config& config, const std::string& log_path) {
             continue;
         }
         const std::string line = describe(*message);
-        // 螢幕上加收到的時間（啟動後幾秒），看頻率用；檔案不加
-        const double elapsed_s = std::chrono::duration<double>(Clock::now() - start).count();
-        std::printf("[%8.3f s] %s\n", elapsed_s, line.c_str());
-        std::fflush(stdout);
+        if (const auto* height = std::get_if<dev_board::link::Height>(&message->payload)) {
+            heights.add(*height);
+        } else {
+            std::printf("[%8.3f s] %s\n", elapsed_s, line.c_str());
+            std::fflush(stdout);
+        }
         log << line << '\n' << std::flush;
         if (!log) {
             // 檔案是拿來逐筆比對的（M2 spec user story 14），少寫了就不能當紀錄用：停下來報錯

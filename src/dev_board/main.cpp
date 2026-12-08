@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,6 +15,7 @@
 #include "core/config.h"
 #include "dev_board/depth_connection.h"
 #include "link/board_link.h"
+#include "program/session_id.h"
 #include "program/stop_signal.h"
 #include "program/udp.h"
 
@@ -28,38 +28,36 @@ using Clock = std::chrono::steady_clock;
 // M2 spec「模組」：每 50 ms 時間前進一次
 constexpr std::chrono::milliseconds kTickPeriodMs{50};
 
-// §9.1：每次啟動隨機產生
-std::uint32_t random_session_id() {
-    std::random_device device;
-    return std::uniform_int_distribution<std::uint32_t>{}(device);
-}
-
 // 一個 datagram 最多 MAVLink 2 的一則 280 bytes，PX4 會把幾則湊成一個 UDP 封包：收的緩衝留到 UDP 的上限，
-// 不會把湊起來的封包截斷
-constexpr std::size_t kMavlinkBufferBytes = 65536;
-// 一次醒來最多收幾個 MAVLink datagram：送得很快時也輪得到時間前進和深度（PX4 每秒約 130 則）
-constexpr int kMavlinkBatch = 64;
+// 不會把湊起來的封包截斷。server 的訊息 < 1200 bytes（§9.1），用同樣大小的緩衝，太長的照樣收進來由解碼擋掉
+constexpr std::size_t kReceiveBufferBytes = 65536;
+// 一次醒來最多收幾個 datagram：送得很快時也輪得到時間前進和深度（PX4 每秒約 130 則）
+constexpr int kReceiveBatch = 64;
 
-// 收 PX4 MAVLink 的 UDP socket，綁設定檔的 mavlink_port。只收不送（§4、M2 spec Q8）
-class MavlinkSocket {
+// 收 UDP 的 socket：PX4 的 MAVLink（mavlink_port，只收不送，§4、M2 spec Q8）、server 的請求和 ack（command_port，§9.1）
+class UdpReceiver {
 public:
-    explicit MavlinkSocket(int port) : socket_(port, "MAVLink"), buffer_(kMavlinkBufferBytes) {}
+    UdpReceiver(int port, const std::string& name)
+        : socket_(port, name), name_(name), buffer_(kReceiveBufferBytes) {}
 
     pollfd poll_entry() const { return {socket_.fd(), POLLIN, 0}; }
 
-    // 把 socket 裡收得到的 datagram（最多 kMavlinkBatch 個）交給 link，回傳 link 要送給 server 的
-    std::vector<dev_board::link::Datagram> receive(dev_board::link::BoardLink& board) {
+    // 把 socket 裡收得到的 datagram（最多 kReceiveBatch 個）交給 link（board 的 on_mavlink 或 on_server_datagram），
+    // 回傳 link 要送給 server 的
+    using Handler = std::vector<dev_board::link::Datagram> (dev_board::link::BoardLink::*)(const std::uint8_t*,
+                                                                                            std::size_t, Clock::time_point);
+    std::vector<dev_board::link::Datagram> receive(dev_board::link::BoardLink& board, Handler handler) {
         std::vector<dev_board::link::Datagram> to_server;
-        for (int i = 0; i < kMavlinkBatch; ++i) {
+        for (int i = 0; i < kReceiveBatch; ++i) {
             const ssize_t size = recv(socket_.fd(), buffer_.data(), buffer_.size(), 0);
             if (size < 0) {
                 if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                    std::fprintf(stderr, "recv MAVLink: %s\n", std::strerror(errno));
+                    std::fprintf(stderr, "recv %s: %s\n", name_.c_str(), std::strerror(errno));
                 }
                 break;
             }
             for (dev_board::link::Datagram& datagram :
-                 board.on_mavlink(buffer_.data(), static_cast<std::size_t>(size), Clock::now())) {
+                 (board.*handler)(buffer_.data(), static_cast<std::size_t>(size), Clock::now())) {
                 to_server.push_back(std::move(datagram));
             }
         }
@@ -68,23 +66,27 @@ public:
 
 private:
     dev_board::program::UdpSocket socket_;
+    std::string name_;
     std::vector<std::uint8_t> buffer_;
 };
 
 void run(const dev_board::Config& config) {
-    const std::uint32_t session_id = random_session_id();
+    const std::uint32_t session_id = dev_board::program::random_session_id();
     // 送給 server（§9.1）
     const dev_board::program::UdpSocket server_socket;
     dev_board::program::UdpDestination server(config.network.server_host, config.network.server_port, "server");
-    MavlinkSocket mavlink(config.network.mavlink_port);
+    UdpReceiver mavlink(config.network.mavlink_port, "MAVLink");
+    UdpReceiver commands(config.network.command_port, "command");
     dev_board::DepthConnection depth(config);
     dev_board::link::BoardLink board(config, session_id);
     // 核心要求至少每 timing.interpolation_max_ms 時間前進一次（decision_core.h），設得比 50 ms 小時照它
     const Clock::duration tick_period =
         std::min<Clock::duration>(kTickPeriodMs, std::chrono::milliseconds(config.timing.interpolation_max_ms));
-    std::printf("session_id %u, sending to server %s:%d, depth from %s:%d, MAVLink on UDP port %d\n", session_id,
-                config.network.server_host.c_str(), config.network.server_port, config.network.depth_host.c_str(),
-                config.network.depth_port, config.network.mavlink_port);
+    std::printf("session_id %u, sending to server %s:%d, requests on UDP port %d, depth from %s:%d, "
+                "MAVLink on UDP port %d\n",
+                session_id, config.network.server_host.c_str(), config.network.server_port,
+                config.network.command_port, config.network.depth_host.c_str(), config.network.depth_port,
+                config.network.mavlink_port);
     std::fflush(stdout);
 
     Clock::time_point next_tick = Clock::now();
@@ -100,11 +102,11 @@ void run(const dev_board::Config& config) {
                 next_tick = now + tick_period;
             }
         }
-        // 同時等 TCP 深度、MAVLink 和下一次時間前進（M2 spec Q2 單執行緒 poll）
-        pollfd ready[] = {depth.poll_entry(), mavlink.poll_entry()};
+        // 同時等 TCP 深度、MAVLink、server 的請求和下一次時間前進（M2 spec Q2 單執行緒 poll）
+        pollfd ready[] = {depth.poll_entry(), mavlink.poll_entry(), commands.poll_entry()};
         const auto wait =
             std::chrono::ceil<std::chrono::milliseconds>(std::min(next_tick, depth.deadline()) - Clock::now());
-        const int count = poll(ready, 2, static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
+        const int count = poll(ready, 3, static_cast<int>(std::max<std::chrono::milliseconds::rep>(wait.count(), 0)));
         if (count < 0 && errno != EINTR) {
             std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
         }
@@ -113,7 +115,14 @@ void run(const dev_board::Config& config) {
             server.send(server_socket, datagram.data(), datagram.size());
         }
         if (count > 0 && ready[1].revents != 0) {
-            for (const dev_board::link::Datagram& datagram : mavlink.receive(board)) {
+            for (const dev_board::link::Datagram& datagram :
+                 mavlink.receive(board, &dev_board::link::BoardLink::on_mavlink)) {
+                server.send(server_socket, datagram.data(), datagram.size());
+            }
+        }
+        if (count > 0 && ready[2].revents != 0) {
+            for (const dev_board::link::Datagram& datagram :
+                 commands.receive(board, &dev_board::link::BoardLink::on_server_datagram)) {
                 server.send(server_socket, datagram.data(), datagram.size());
             }
         }

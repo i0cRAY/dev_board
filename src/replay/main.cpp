@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,7 +28,7 @@
 #include "synthetic/synthetic_depth.h"
 
 // 回放程式：沒有 Gazebo 時代替橋接程式和 PX4，當 TCP server 送合成深度、用 UDP 送 MAVLink（M2 spec「模組」、§4）。
-// 現在只有平地 3 m 的場景、30 FPS；場景、FPS、MAVLink 時間偏移在 M2 07 加
+// 現在只有平地的場景（高度從命令列給）、30 FPS；場景、FPS、MAVLink 時間偏移在 M2 07 加
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -34,8 +36,8 @@ using Bytes = std::vector<std::uint8_t>;
 
 // 相機 FPS（§4 約 30 FPS）
 constexpr int kFramesPerSecond = 30;
-// 平地 3 m（manual-tests 的 M2 一節）
-constexpr double kHoverHeightM = 3.0;
+// 平地離地高度的預設值：3 m（manual-tests 的 M2 一節）。命令列可以改，2.3、2.4 用 7.5 m（M2 05 使用者決定 O1）
+constexpr double kDefaultHoverHeightM = 3.0;
 // PX4 onboard 模式預設的頻率（§4、M2 spec Q8）
 constexpr int kAttitudePerSecond = 100;
 constexpr int kPositionPerSecond = 30;
@@ -241,9 +243,9 @@ private:
     Clock::time_point next_;
 };
 
-void run(const dev_board::Config& config) {
+void run(const dev_board::Config& config, double hover_height_m) {
     dev_board::synthetic::Pose pose;
-    pose.down_m = -kHoverHeightM;
+    pose.down_m = -hover_height_m;
     const std::vector<std::uint16_t> depth_mm =
         dev_board::synthetic::synthesize_depth(dev_board::synthetic::Scene{}, config.camera, pose);
     const dev_board::Intrinsics& k = config.camera.depth;
@@ -251,7 +253,7 @@ void run(const dev_board::Config& config) {
     MavlinkSender mavlink(config.network);
     std::printf("listening on TCP port %d, flat ground %.1f m at %d FPS; MAVLink to %s:%d (ATTITUDE %d Hz, "
                 "LOCAL_POSITION_NED %d Hz)\n",
-                config.network.depth_port, kHoverHeightM, kFramesPerSecond, config.network.board_host.c_str(),
+                config.network.depth_port, hover_height_m, kFramesPerSecond, config.network.board_host.c_str(),
                 config.network.mavlink_port, kAttitudePerSecond, kPositionPerSecond);
     std::fflush(stdout);
 
@@ -280,16 +282,28 @@ void run(const dev_board::Config& config) {
     }
 }
 
+// 命令列的高度：正的有限數字，整串都要是數字。不是的話回空的
+std::optional<double> parse_height(const char* text) {
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (end == text || *end != '\0' || !std::isfinite(value) || value <= 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
+    const std::optional<double> height_m = argc == 3 ? parse_height(argv[2]) : std::optional<double>(kDefaultHoverHeightM);
+    if ((argc != 2 && argc != 3) || !height_m) {
+        std::fprintf(stderr, "usage: %s <config.json> [flat ground height in metres, default %.1f]\n", argv[0],
+                     kDefaultHoverHeightM);
         return 2;
     }
     dev_board::program::handle_stop_signals();
     try {
-        run(dev_board::load_config(argv[1]));
+        run(dev_board::load_config(argv[1]), *height_m);
     } catch (const dev_board::ConfigError& error) {
         std::fprintf(stderr, "config error: %s\n", error.what());
         return 1;

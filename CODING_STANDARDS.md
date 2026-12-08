@@ -12,7 +12,7 @@
 >
 > 2026-12-08 A-1 加上各支程式共用的 `program`（M2 02 review S3 的決定，M2 03 回放程式出現第三份時抽出），和回放程式 → `core`（讀設定檔）。
 >
-> 2026-12-08 A-1 的 `program` 加上 UDP socket（M2 04 review S3、R2-S1，M2 05 開發板綁 `command_port` 時抽出）。
+> 2026-12-08 A-1 的 `program` 加上 UDP socket（M2 04 review S3、R2-S1，M2 05 開發板綁 `command_port` 時抽出）和 `session_id`（M2 05 假 server 也要產生）。
 >
 > 規則和參數以 [dev_board_spec.md](dev_board_spec.md)（`§`）為準；用詞以 [GLOSSARY.md](GLOSSARY.md) 為準。這份文件只管**程式怎麼寫**。
 >
@@ -36,7 +36,7 @@ graph LR
 
 - `downsample` 不依賴任何其他模組和第三方函式庫（橋接程式也要連結它）
 - `synthetic` 只給測試和回放程式用，主程式不能連結
-- `program` 是各支程式共用的小工具（停止訊號、UDP socket），不依賴其他模組，函式庫和測試不用〔新，2026-12-08〕
+- `program` 是各支程式共用的小工具（停止訊號、UDP socket、session_id），不依賴其他模組，函式庫和測試不用〔新，2026-12-08〕
 - `link` 是通訊協定的純邏輯（TCP 幀表頭、server 訊息的編碼、ack／重送／去重／結果快取的狀態機），跟 `core` 一樣照 A-2：不開 socket、不讀時鐘，時間由呼叫端傳進來。socket 和 poll 迴圈放在各支程式（`dev_board`、`replay`、`fake_server`）〔新，2026-12-07〕
 - 理由：橋接程式、開發板、測試共用同一份演算法，相依亂了就不能各自編譯
 

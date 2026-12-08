@@ -1,7 +1,5 @@
-#include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <chrono>
@@ -18,6 +16,7 @@
 #include "core/decision_core.h"
 #include "link/server_link.h"
 #include "program/stop_signal.h"
+#include "program/udp.h"
 
 // 假 server：收開發板送來的訊息，解碼後印一行並寫檔（M2 spec Q7）。height 在螢幕上每秒只印一行摘要，
 // 檔案照樣每則一行（M2 04 使用者決定 O1）。通訊的邏輯在 server 端 link
@@ -34,28 +33,11 @@ constexpr std::size_t kReceiveBufferBytes = 2048;
 // 收開發板訊息的 UDP socket，綁設定檔的 server_port（開發板 → server）
 class BoardSocket {
 public:
-    explicit BoardSocket(int port) {
-        fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-        if (fd_ < 0) {
-            throw std::runtime_error(std::string("socket: ") + std::strerror(errno));
-        }
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_port = htons(static_cast<std::uint16_t>(port));
-        address.sin_addr.s_addr = htonl(INADDR_ANY);
-        if (bind(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
-            const std::string reason = std::strerror(errno);
-            close(fd_);
-            throw std::runtime_error("bind UDP port " + std::to_string(port) + ": " + reason);
-        }
-    }
-    ~BoardSocket() { close(fd_); }
-    BoardSocket(const BoardSocket&) = delete;
-    BoardSocket& operator=(const BoardSocket&) = delete;
+    explicit BoardSocket(int port) : socket_(port, "server") {}
 
     // 收一個 datagram；kStopCheckPeriodMs 內沒有資料、或被訊號中斷時回空的
     std::optional<dev_board::link::Datagram> receive() const {
-        pollfd ready{fd_, POLLIN, 0};
+        pollfd ready{socket_.fd(), POLLIN, 0};
         const int count = poll(&ready, 1, kStopCheckPeriodMs);
         if (count <= 0) {
             if (count < 0 && errno != EINTR) {
@@ -64,9 +46,9 @@ public:
             return std::nullopt;
         }
         dev_board::link::Datagram buffer(kReceiveBufferBytes);
-        const ssize_t size = recv(fd_, buffer.data(), buffer.size(), 0);
+        const ssize_t size = recv(socket_.fd(), buffer.data(), buffer.size(), 0);
         if (size < 0) {
-            if (errno != EINTR) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 std::fprintf(stderr, "recv: %s\n", std::strerror(errno));
             }
             return std::nullopt;
@@ -76,7 +58,7 @@ public:
     }
 
 private:
-    int fd_ = -1;
+    dev_board::program::UdpSocket socket_;
 };
 
 std::string timestamp_text(const std::optional<std::uint64_t>& timestamp_ms) {

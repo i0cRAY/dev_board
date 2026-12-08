@@ -22,6 +22,7 @@
 #include "core/decision_core.h"
 #include "link/depth_tcp.h"
 #include "program/stop_signal.h"
+#include "program/udp.h"
 #include "synthetic/synthetic_depth.h"
 
 // 回放程式：沒有 Gazebo 時代替橋接程式和 PX4，當 TCP server 送合成深度、用 UDP 送 MAVLink（M2 spec「模組」、§4）。
@@ -184,19 +185,8 @@ private:
 // 用 UDP 送 MAVLink 給開發板（代替 PX4 另開的 onboard instance，§4）：送到設定檔的 board_host、mavlink_port
 class MavlinkSender {
 public:
-    explicit MavlinkSender(const dev_board::Config::Network& network) {
-        address_.sin_family = AF_INET;
-        address_.sin_port = htons(static_cast<std::uint16_t>(network.mavlink_port));
-        // load_config 已經確認是 IPv4 位址（A-6）
-        inet_pton(AF_INET, network.board_host.c_str(), &address_.sin_addr);
-        fd_ = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-        if (fd_ < 0) {
-            throw std::runtime_error(std::string("socket: ") + std::strerror(errno));
-        }
-    }
-    ~MavlinkSender() { close(fd_); }
-    MavlinkSender(const MavlinkSender&) = delete;
-    MavlinkSender& operator=(const MavlinkSender&) = delete;
+    explicit MavlinkSender(const dev_board::Config::Network& network)
+        : destination_(network.board_host, network.mavlink_port, "MAVLink") {}
 
     // 水平停住：姿態 0、速度 0（manual-tests 的平地場景）
     void send_attitude(std::uint32_t time_boot_ms) {
@@ -215,21 +205,14 @@ public:
     }
 
 private:
-    // UDP 送不出去就算了（PX4 也是），失敗時印一次，送成功之後再失敗才再印
     void send(const mavlink_message_t& message) {
         std::uint8_t bytes[MAVLINK_MAX_PACKET_LEN];
         const std::uint16_t size = mavlink_msg_to_send_buffer(bytes, &message);
-        const ssize_t sent =
-            sendto(fd_, bytes, size, 0, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_));
-        if (sent < 0 && !failing_) {
-            std::fprintf(stderr, "sendto MAVLink: %s\n", std::strerror(errno));
-        }
-        failing_ = sent < 0;
+        destination_.send(socket_, bytes, size);
     }
 
-    int fd_ = -1;
-    sockaddr_in address_{};
-    bool failing_ = false;
+    dev_board::program::UdpSocket socket_;
+    dev_board::program::UdpDestination destination_;
 };
 
 // 固定頻率的時間表：照排定的時間往後排，落後超過一個週期就從現在重排，不連續補

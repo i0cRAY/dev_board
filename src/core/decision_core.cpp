@@ -20,7 +20,7 @@ using Vec3 = std::array<double, 3>;
 constexpr double kMaxAngle = kPi + 1e-6;
 
 // 同一來源的時間比上一筆小這麼多以上就是 sim time 倒退（§5）
-constexpr std::int64_t kRollbackMs = 1000;
+constexpr std::uint64_t kRollbackMs = 1000;
 
 // 依 sim time 排好的 PX4 緩衝，加入時丟掉比最新一筆早超過 keep_ms 的
 template <class Sample>
@@ -291,7 +291,7 @@ Results DecisionCore::on_depth(const DepthFrame& frame, Now now) {
     }
     // 期限到了這一幀就不算進確認：先回 no_depth
     Results results = with_check(settle_check(now));
-    see_source_time(depth_time_, static_cast<std::int64_t>(frame.timestamp_ms));
+    see_source_time(depth_time_, frame.timestamp_ms);
     if (!usable_at_) {
         usable_at_ = now;  // 連續沒有能用的幀從第一幀算起
     }
@@ -472,8 +472,9 @@ bool DecisionCore::unresolved(std::uint64_t seq) const {
     return (waiting_ && waiting_->seq == seq) || (queued_ && queued_->seq == seq);
 }
 
-void DecisionCore::see_source_time(std::optional<std::int64_t>& previous, std::int64_t time_ms) {
-    if (previous && time_ms <= *previous - kRollbackMs) {
+void DecisionCore::see_source_time(std::optional<std::uint64_t>& previous, std::uint64_t time_ms) {
+    // 先確定 previous ≥ 1 秒再減，uint64 整個範圍都不會繞回（B-6，M1 review A-1）
+    if (previous && *previous >= kRollbackMs && time_ms <= *previous - kRollbackMs) {
         roll_back(time_ms);
     }
     previous = time_ms;
@@ -481,7 +482,7 @@ void DecisionCore::see_source_time(std::optional<std::int64_t>& previous, std::i
 
 // §5 sim time 倒退：世界座標的原點可能已經改變，丟掉舊時間軸的東西。確認的期限不變。
 // 另一個來源的上一筆也改成這個時間：它接著送來的新時間軸不會再觸發一次，把剛收到的又清掉
-void DecisionCore::roll_back(std::int64_t time_ms) {
+void DecisionCore::roll_back(std::uint64_t time_ms) {
     attitudes_.clear();
     positions_.clear();
     excluded_.clear();

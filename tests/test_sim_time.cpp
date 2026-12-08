@@ -289,3 +289,19 @@ TEST_CASE("sim time: going back drops the frames a check has collected, keeping 
         CHECK(result->counts.empty());
     }
 }
+
+TEST_CASE("sim time: frame times at and above 2^63 ms compare without overflow (M1 review A-1, M2 03 QA X1)") {
+    // 深度幀的時間是 uint64，TCP 表頭可以送任何值。2^63 → 2^63 + 33 是往前走，不是倒退；
+    // 之前轉成 int64 再減 1000 會溢位（pc-debug 的 UBSan 會中止）
+    const Config config = load_config(kConfigPath);
+    DecisionCore core(config);
+    const Intrinsics& k = config.camera.depth;
+    const std::vector<std::uint16_t> depth_mm(static_cast<std::size_t>(k.width) * k.height, 3000);
+    const std::uint64_t two_63 = std::uint64_t{1} << 63;
+
+    core.on_depth({1, two_63, k.width, k.height, depth_mm}, Now{});
+    const Results results = core.on_depth({2, two_63 + 33, k.width, k.height, depth_mm}, Now{} + std::chrono::milliseconds(33));
+
+    REQUIRE(results.height);
+    CHECK(name(results.height->state) == "no_px4");
+}

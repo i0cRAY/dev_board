@@ -23,8 +23,9 @@ std::vector<std::uint8_t> encode_depth_frame(const DepthFrame& frame) {
         throw std::invalid_argument("encode_depth_frame: depth_mm is not width x height");
     }
     std::vector<std::uint8_t> bytes;
-    bytes.reserve(kDepthHeaderBytes + pixels * 2);
-    little_endian::put(bytes, pixels * 2, 4);
+    const std::uint64_t payload_bytes = depth_payload_bytes(frame.width, frame.height);
+    bytes.reserve(kDepthHeaderBytes + static_cast<std::size_t>(payload_bytes));
+    little_endian::put(bytes, payload_bytes, 4);
     little_endian::put(bytes, frame.frame_id, 4);
     little_endian::put(bytes, frame.timestamp_ms, 8);
     little_endian::put(bytes, static_cast<std::uint64_t>(frame.width), 2);

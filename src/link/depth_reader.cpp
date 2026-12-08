@@ -66,8 +66,8 @@ Reader::Read Reader::feed(const std::uint8_t* data, std::size_t size) {
 // §4：payload_size 跟 width × height × 2 對不上就是資料錯亂；尺寸跟設定檔不同也是（M2 03 的決定），
 // 讀完表頭就判，不用先收一個可能很大的 payload
 bool Reader::expected(const DepthHeader& header) const {
-    const std::uint64_t pixels = static_cast<std::uint64_t>(header.width) * header.height;
-    return header.width == width_ && header.height == height_ && header.payload_size == pixels * 2;
+    return header.width == width_ && header.height == height_ &&
+           header.payload_size == depth_payload_bytes(header.width, header.height);
 }
 
 void Reader::reset() { buffer_.clear(); }

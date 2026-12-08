@@ -158,7 +158,7 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
     }
     received_at_ = now;
     const link::TcpOutcome outcome = board.on_tcp_bytes(bytes.data(), size, now);
-    if (outcome.corrupt_header) {
+    if (outcome.reconnect()) {
         drop(now, board, describe_corrupt(*outcome.corrupt_header));
         return;
     }
@@ -171,11 +171,10 @@ void DepthConnection::receive(Clock::time_point now, link::BoardLink& board) {
 
 // M2 03 的決定：表頭錯亂的原因要看開發板程式印出的訊息，所以收到的和設定檔的尺寸都印
 std::string DepthConnection::describe_corrupt(const link::DepthHeader& header) const {
-    const long long expected_payload = 2LL * expected_.width * expected_.height;
     return "corrupt frame header: got " + std::to_string(header.width) + "x" + std::to_string(header.height) +
            " payload_size " + std::to_string(header.payload_size) + ", camera.depth is " +
            std::to_string(expected_.width) + "x" + std::to_string(expected_.height) + " payload_size " +
-           std::to_string(expected_payload);
+           std::to_string(link::depth_payload_bytes(expected_.width, expected_.height));
 }
 
 void DepthConnection::drop(Clock::time_point now, link::BoardLink& board, const std::string& reason) {

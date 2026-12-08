@@ -12,6 +12,9 @@ namespace dev_board::link {
 // §4 表頭：payload_size u32、frame_id u32、timestamp u64、width u16、height u16
 constexpr std::size_t kDepthHeaderBytes = 20;
 
+// §4：深度資料是 width × height 個 uint16（毫米），表頭的 payload_size 應該等於這個長度
+constexpr std::uint64_t depth_payload_bytes(std::uint64_t width, std::uint64_t height) { return width * height * 2; }
+
 // §4 的表頭，一個欄位一個欄位讀出來的值
 struct DepthHeader {
     std::uint32_t payload_size;

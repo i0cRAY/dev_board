@@ -39,3 +39,12 @@ Blocked by: 04
 - 驗證：pc-debug、pc-release ctest 全過；h1v1 交叉編譯＋qemu 跑 dev_board_tests 全過（df0be5f）。
 - 變異測試留下的等價變異：`wire.cpp` 讀 optional i32 時 u32 → i32 的兩種寫法（經 i64 或直接轉型），GCC 定義 u32 → i32 是取模，找不到輸入分得出來。
 
+2026-12-09（code review 第二輪，8bbff74..99b6837，Verdict: Ready；第三輪，99b6837..7d0aac6，Verdict: Ready，零個 finding）：
+
+- R2-A1（P2）／R2-SP1（P3）等待中的確認可能在 `on_check_request` 裡、核心已經不理新的（request_id 相同）之後才收滿：新的確認只回了 ack 沒有結果，link 也以為核心在等新的，之後的確認結果帶錯 session。改成確認請求交給核心前先 `on_tick(now)`，該回的先回，之後同一刻核心只照 request_id 決定收不收，link 照同一條規則記。7d0aac6
+- R2-S1（P2）補測試：server 重啟後推薦的 request_id 比較小，結果帶新的 session。7d0aac6
+- R2-S2（P3）`check_` 改成 `std::optional<Asked>`（B-4）。7d0aac6
+- R2-S3（P3）link 照抄核心收確認的規則（`!check_ || request_id > check_->request_id`，decision_core.cpp:410），規則改了要兩邊一起改：等使用者決定。
+- 7d0aac6 的副作用（後續 QA 看到）：資料狀態不是 ok 時，每個確認請求多送一則 `agl=null` 的 height（多的那次時間前進回的）。M2 spec「height」：核心回一個高度就送一個，不另外限速，所以照送。
+- 後續 QA 也看到（不是這次的改動造成的）：MAVLink 斷掉時幀在等內插，height 最多停約 170 ms，低於 §9.2 的 10 Hz。
+

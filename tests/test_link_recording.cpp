@@ -167,6 +167,17 @@ TEST_CASE("開檔失敗的 stream 在建立寫入器時就丟 RecordingError") {
 
 namespace {
 
+// 開著錄檔的開發板端 link：錄的 session_id 跟 link 的一樣
+struct RecordingBoard {
+    explicit RecordingBoard(const Config& config) : writer(file, kBoardSession), board(config, kBoardSession) {
+        board.record_to(writer);
+    }
+
+    std::stringstream file;
+    link::RecordingWriter writer;
+    link::BoardLink board;
+};
+
 // 一次錄下來的開發板端 link：錄檔、當時送給 server 的 datagram
 struct Session {
     std::string file;
@@ -177,10 +188,8 @@ struct Session {
 // 1500 ms 深度的 TCP 斷線、1550 ms 重連。sim time 跟本機時間差 0
 Session record_session() {
     const Config config = load_config(kConfigPath);
-    std::stringstream file;
-    link::RecordingWriter writer(file, kBoardSession);
-    link::BoardLink board(config, kBoardSession);
-    board.record_to(writer);
+    RecordingBoard recording(config);
+    link::BoardLink& board = recording.board;
     link::ServerLink server(kServerSession);
     Session session;
     const auto sent = [&session](const std::vector<link::Datagram>& datagrams) {
@@ -216,7 +225,7 @@ Session record_session() {
             board.on_tcp_connected(at(ms));
         }
     }
-    session.file = file.str();
+    session.file = recording.file.str();
     return session;
 }
 
@@ -266,10 +275,8 @@ TEST_CASE("錄檔最後一個輸入寫到一半：離線回放照樣回放前面
 
 TEST_CASE("TCP 表頭錯亂之後斷線、重連再收到幀：離線回放跟當時一樣（斷線、重連也是錄的輸入）") {
     const Config config = load_config(kConfigPath);
-    std::stringstream file;
-    link::RecordingWriter writer(file, kBoardSession);
-    link::BoardLink board(config, kBoardSession);
-    board.record_to(writer);
+    RecordingBoard recording(config);
+    link::BoardLink& board = recording.board;
     std::vector<link::Datagram> live;
     const auto sent = [&live](const std::vector<link::Datagram>& datagrams) {
         live.insert(live.end(), datagrams.begin(), datagrams.end());
@@ -288,7 +295,7 @@ TEST_CASE("TCP 表頭錯亂之後斷線、重連再收到幀：離線回放跟�
     sent(board.on_tcp_bytes(good.data(), good.size(), at(50)).to_server);
     sent(board.on_tick(at(60)));
 
-    const std::vector<link::Datagram> replayed = replay(file.str());
+    const std::vector<link::Datagram> replayed = replay(recording.file.str());
 
     CHECK(replayed == live);
     // 只有重連之後那一幀算進 heartbeat 的 fps
@@ -336,10 +343,8 @@ TEST_CASE("切到一半的幀遇到斷線、或遇到重連：丟掉半幀，離
     const Config config = load_config(kConfigPath);
     for (const bool disconnect : {true, false}) {
         CAPTURE(disconnect);
-        std::stringstream file;
-        link::RecordingWriter writer(file, kBoardSession);
-        link::BoardLink board(config, kBoardSession);
-        board.record_to(writer);
+        RecordingBoard recording(config);
+        link::BoardLink& board = recording.board;
         std::vector<link::Datagram> live;
 
         const Bytes half = depth_frame_bytes(config, 1, 10, hover(3.0));
@@ -354,7 +359,7 @@ TEST_CASE("切到一半的幀遇到斷線、或遇到重連：丟掉半幀，離
         board.on_tcp_bytes(whole.data(), whole.size(), at(30));
         live = board.on_tick(at(40));
 
-        const std::vector<link::Datagram> replayed = replay(file.str());
+        const std::vector<link::Datagram> replayed = replay(recording.file.str());
 
         const std::vector<link::Datagram> beats = heartbeats(live);
         REQUIRE(beats.size() == 1);

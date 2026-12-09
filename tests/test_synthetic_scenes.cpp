@@ -22,23 +22,26 @@ constexpr const char* kConfigPath = "config/dev_board.json";
 
 Now at(int ms) { return Now{} + std::chrono::milliseconds(ms); }
 
+// 名字對得到場景才往下
+synthetic::NamedScene scene_of(const Config& config, const std::string& name) {
+    const std::optional<synthetic::NamedScene> scene = synthetic::find_scene(name, config.camera);
+    REQUIRE(scene.has_value());
+    return *scene;
+}
+
 // 確認的結果：從循環的第 phase 幀開始收 drop_check.frames 幀（回放程式送的深度幀，開發板按「確認」的時間點不固定）。
 // 做法跟 test_drop_check 一樣：PX4 每 100 ms 一筆停在場景的 pose，先一幀再按「確認」
 std::optional<DropCheck> check_from(const Config& config, const std::string& name, std::size_t phase) {
-    const std::optional<synthetic::NamedScene> scene = synthetic::find_scene(name, config.camera);
-    REQUIRE(scene.has_value());
-    std::vector<std::vector<std::uint16_t>> depths;
-    for (const synthetic::SceneVariant& variant : scene->variants) {
-        depths.push_back(synthetic::synthesize_depth(variant.scene, config.camera, scene->pose, variant.options));
-    }
+    const synthetic::NamedScene scene = scene_of(config, name);
+    const std::vector<std::vector<std::uint16_t>> depths = synthetic::synthesize_variants(scene, config.camera);
     const auto frame = [&](std::uint32_t id) {
-        const std::size_t index = scene->cycle[(phase + id) % scene->cycle.size()];
+        const std::size_t index = scene.cycle[(phase + id) % scene.cycle.size()];
         return DepthFrame{id, 100u * id, config.camera.depth.width, config.camera.depth.height, depths[index]};
     };
     DecisionCore core(config);
     for (std::uint32_t t = 0; t <= 1000; t += 100) {
-        core.on_attitude({t, scene->pose.roll, scene->pose.pitch, scene->pose.yaw}, at(0));
-        core.on_position({t, scene->pose.north_m, scene->pose.east_m, scene->pose.down_m, 0.0, 0.0}, at(0));
+        core.on_attitude({t, scene.pose.roll, scene.pose.pitch, scene.pose.yaw}, at(0));
+        core.on_position({t, scene.pose.north_m, scene.pose.east_m, scene.pose.down_m, 0.0, 0.0}, at(0));
     }
     core.on_depth(frame(0), at(0));
     core.on_check_request({1}, at(0));
@@ -50,9 +53,7 @@ std::optional<DropCheck> check_from(const Config& config, const std::string& nam
 }
 
 std::size_t cycle_length(const Config& config, const std::string& name) {
-    const std::optional<synthetic::NamedScene> scene = synthetic::find_scene(name, config.camera);
-    REQUIRE(scene.has_value());
-    return scene->cycle.size();
+    return scene_of(config, name).cycle.size();
 }
 
 }  // namespace
@@ -75,13 +76,13 @@ TEST_CASE("scenes: every name in manual-tests 2.3-2.21 exists, unknown names do 
 TEST_CASE("scenes: flat ground at 3 m and 7.5 m") {
     const Config config = load_config(kConfigPath);
     SUBCASE("3 m") {
-        CHECK(synthetic::find_scene("flat-3m", config.camera)->pose.down_m == -3.0);
+        CHECK(scene_of(config, "flat-3m").pose.down_m == -3.0);
         const std::optional<DropCheck> result = check_from(config, "flat-3m", 0);
         REQUIRE(result.has_value());
         CHECK(result->ok);
     }
     SUBCASE("7.5 m") {
-        CHECK(synthetic::find_scene("flat-7.5m", config.camera)->pose.down_m == -7.5);
+        CHECK(scene_of(config, "flat-7.5m").pose.down_m == -7.5);
         const std::optional<DropCheck> result = check_from(config, "flat-7.5m", 0);
         REQUIRE(result.has_value());
         CHECK(name(result->reason) == "too_high");
@@ -110,7 +111,7 @@ TEST_CASE("scenes: pixels set to 0 inside Z") {
         expected = "invalid_depth";
     }
     CAPTURE(scene_name);
-    CHECK(synthetic::find_scene(scene_name, config.camera)->pose.down_m == -3.0);
+    CHECK(scene_of(config, scene_name).pose.down_m == -3.0);
     const std::optional<DropCheck> result = check_from(config, scene_name, 0);
     REQUIRE(result.has_value());
     CHECK_FALSE(result->ok);
@@ -181,11 +182,9 @@ struct GroundRect {
 // y = h·(u + 0.5 − cx)/fx。中心落在 rects 裡的像素是 0，其他的是平地的 3000 mm
 void check_zeroed_pixels(const Config& config, const std::string& name, const std::vector<GroundRect>& rects) {
     CAPTURE(name);
-    const std::optional<synthetic::NamedScene> scene = synthetic::find_scene(name, config.camera);
-    REQUIRE(scene.has_value());
-    REQUIRE(scene->variants.size() == 1);
-    const std::vector<std::uint16_t> depth =
-        synthetic::synthesize_depth(scene->variants[0].scene, config.camera, scene->pose, scene->variants[0].options);
+    const synthetic::NamedScene scene = scene_of(config, name);
+    REQUIRE(scene.variants.size() == 1);
+    const std::vector<std::uint16_t> depth = synthetic::synthesize_variants(scene, config.camera)[0];
     const Intrinsics& k = config.camera.depth;
     int wrong = 0;
     for (int v = 0; v < k.height; ++v) {

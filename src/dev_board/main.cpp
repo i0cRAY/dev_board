@@ -184,7 +184,7 @@ constexpr const char* kUsage =
 }  // namespace
 
 int main(int argc, char** argv) {
-    // 錄檔只在 PC 上開：H1V1 的 rootfs 是 ramdisk，不要寫（M2 spec Q3）
+    // 錄檔要自己加 --record 才開，沒有擋 H1V1：H1V1 的 rootfs 是 ramdisk，不要在板子上加（M2 spec Q3）
     std::optional<std::string> record_path;
     std::optional<std::string> offline_path;
     if (argc == 4 && std::strcmp(argv[2], "--record") == 0) {

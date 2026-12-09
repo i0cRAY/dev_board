@@ -327,9 +327,7 @@ public:
         buffer_.insert(buffer_.end(), chunk.begin(), chunk.end());
         const std::size_t frame_bytes = dev_board::link::kDepthHeaderBytes + payload_bytes_;
         while (buffer_.size() >= dev_board::link::kDepthHeaderBytes) {
-            const std::uint64_t payload_size = static_cast<std::uint64_t>(buffer_[0]) | (static_cast<std::uint64_t>(buffer_[1]) << 8) |
-                                               (static_cast<std::uint64_t>(buffer_[2]) << 16) |
-                                               (static_cast<std::uint64_t>(buffer_[3]) << 24);
+            const std::uint64_t payload_size = dev_board::link::read_depth_header(buffer_.data()).payload_size;
             if (payload_size != payload_bytes_) {
                 corrupt_ = true;
                 std::printf("recording: corrupt frame header (payload_size %llu, expected %zu), skipping until the recorded reconnect\n",
@@ -359,8 +357,39 @@ private:
     bool corrupt_ = false;
 };
 
-// 播錄檔（M2 spec Q4、「模組」）：等開發板連上，然後照錄檔裡的相對時間送 TCP 位元組（一幀一幀）和 MAVLink；
-// server 的 datagram 和時間前進不送（按鈕由假 server 重按）。播完印一行就結束
+// 錄檔裡一個輸入送出去（M2 spec Q4）：TCP 位元組切成幀排進去，MAVLink 原樣送，斷線、重連重新切，
+// server 的 datagram 和時間前進不送（按鈕由假 server 重按）。回傳這個輸入送出的 MAVLink datagram 數
+std::size_t play_input(const dev_board::link::RecordedInput& input, FrameCutter& cutter, FrameServer& server,
+                       MavlinkSender& mavlink) {
+    switch (input.kind) {
+        case dev_board::link::InputKind::tcp_bytes:
+            for (Bytes& frame : cutter.feed(input.bytes)) {
+                server.enqueue(std::move(frame));
+            }
+            return 0;
+        case dev_board::link::InputKind::mavlink:
+            mavlink.send_raw(input.bytes);
+            return 1;
+        case dev_board::link::InputKind::tcp_connected:
+        case dev_board::link::InputKind::tcp_disconnected:
+            cutter.reset();
+            return 0;
+        case dev_board::link::InputKind::server_datagram:
+        case dev_board::link::InputKind::tick:
+            return 0;
+    }
+    return 0;
+}
+
+// 等到有開發板連上（或被 Ctrl-C 中斷）
+void wait_for_board(FrameServer& server) {
+    while (!dev_board::program::stop_requested() && !server.has_client()) {
+        server.serve(Clock::now() + kWaitForBoard);
+    }
+}
+
+// 播錄檔（M2 spec Q4、「模組」）：等開發板連上，然後照錄檔裡的相對時間送 TCP 位元組（一幀一幀）和 MAVLink。
+// 播完印一行就結束
 void play_recording(const dev_board::Config& config, const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -373,9 +402,7 @@ void play_recording(const dev_board::Config& config, const std::string& path) {
     std::printf("listening on TCP port %d, waiting for the board to play %s; MAVLink to %s:%d\n",
                 config.network.depth_port, path.c_str(), config.network.board_host.c_str(), config.network.mavlink_port);
     std::fflush(stdout);
-    while (!dev_board::program::stop_requested() && !server.has_client()) {
-        server.serve(Clock::now() + kWaitForBoard);
-    }
+    wait_for_board(server);
 
     std::optional<dev_board::link::RecordedInput> next = reader.next();
     if (!next) {
@@ -392,24 +419,7 @@ void play_recording(const dev_board::Config& config, const std::string& path) {
             server.serve(due);
             continue;
         }
-        switch (next->kind) {
-            case dev_board::link::InputKind::tcp_bytes:
-                for (Bytes& frame : cutter.feed(next->bytes)) {
-                    server.enqueue(std::move(frame));
-                }
-                break;
-            case dev_board::link::InputKind::mavlink:
-                mavlink.send_raw(next->bytes);
-                ++mavlink_sent;
-                break;
-            case dev_board::link::InputKind::tcp_connected:
-            case dev_board::link::InputKind::tcp_disconnected:
-                cutter.reset();
-                break;
-            case dev_board::link::InputKind::server_datagram:
-            case dev_board::link::InputKind::tick:
-                break;
-        }
+        mavlink_sent += play_input(*next, cutter, server, mavlink);
         next = reader.next();
     }
     // 排著的幀送完才結束，最後一幀不會被關掉的連線吃掉

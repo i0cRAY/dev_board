@@ -58,6 +58,8 @@ private:
     Request request(ServerMessage::Payload payload, std::optional<Awaited>& awaited, Now now);
     // 一類指令要重送的：沒 ack 的請求、等結果逾時再問一次的，接在 to_board 後面
     void resend(std::optional<Awaited>& awaited, Now now, std::vector<Request>& to_board);
+    void resend_unacked(Awaited& awaited, Now now, std::vector<Request>& to_board);
+    void ask_again(Awaited& awaited, Now now, std::vector<Request>& to_board);
     // 收到開發板的 ack（請求的）：停止重送，開始算等結果的時間
     void on_board_ack(const Ack& ack, Now now);
     // 收到的結果是不是正在等的：是就不再等，回傳 true

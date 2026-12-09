@@ -7,6 +7,7 @@
 #include <variant>
 
 #include "link/px4_mavlink.h"
+#include "link/reliability.h"
 #include "link/wire.h"
 
 namespace dev_board::link {
@@ -21,10 +22,6 @@ constexpr std::chrono::milliseconds kFpsWindowMs{1000};
 
 // §9.1 結果快取：保留最近 16 筆
 constexpr std::size_t kCachedResults = 16;
-
-// §9.1 結果 300 ms 內沒收到 ack 就重送，最多 3 次
-constexpr std::chrono::milliseconds kResultResendMs{300};
-constexpr int kMaxResultResends = 3;
 
 }  // namespace
 
@@ -99,7 +96,7 @@ bool BoardLink::admit(AckType result_type, std::uint32_t request_id, std::option
             // 重送出去的結果也要 ack：從頭算 300 ms 重送、最多 3 次（M2 06 使用者決定）
             cached.acked = false;
             cached.resends = 0;
-            cached.next_resend = now + kResultResendMs;
+            cached.next_resend = now + kResendPeriodMs;
             to_server.push_back(encode(cached.result));
             return false;
         }
@@ -132,7 +129,7 @@ void BoardLink::feed_requests(Now now, std::vector<Datagram>& to_server) {
 // 新的推薦請求一定取代等待中的，重送的也重算（decision_core.h）：之後的推薦結果都是這一個的
 void BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
     link.suggestion_ = {request.request_id, session_id};
-    link.send_results(link.core_.on_suggest_request(request, now), sent_at, to_server);
+    link.send_results(link.core_.on_suggest_request(request, received_at), sent_at, to_server);
 }
 
 // 先讓時間前進到收到請求的那一刻：等待中的確認該回的在這裡回（帶它自己的 session）。之後同一刻核心只照
@@ -140,11 +137,11 @@ void BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
 // 這次回的確認結果一定是新的這個的（資料過期馬上回）。不先前進的話，等待中的可能在 on_check_request 裡、
 // 核心已經不理新的之後才收滿，新的只回了 ack，link 也猜錯核心等的是哪個（review R2-A1）
 void BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
-    link.send_results(link.core_.on_tick(now), sent_at, to_server);
+    link.send_results(link.core_.on_tick(received_at), sent_at, to_server);
     if (!link.check_ || request.request_id > link.check_->request_id) {
         link.check_ = Asked{request.request_id, session_id};
     }
-    link.send_results(link.core_.on_check_request(request, now), sent_at, to_server);
+    link.send_results(link.core_.on_check_request(request, received_at), sent_at, to_server);
 }
 
 // server 收到結果的 ack：停止重送這個結果（§9.1）。ack 的 request_session_id 就是 server 目前的 session，
@@ -159,9 +156,9 @@ void BoardLink::HandleServer::operator()(const Ack& ack) const {
 
 void BoardLink::resend_unacked(Now now, std::vector<Datagram>& to_server) {
     for (Cached& cached : cache_) {
-        if (!cached.acked && cached.resends < kMaxResultResends && now >= cached.next_resend) {
+        if (!cached.acked && cached.resends < kMaxResends && now >= cached.next_resend) {
             ++cached.resends;
-            cached.next_resend = now + kResultResendMs;
+            cached.next_resend = now + kResendPeriodMs;
             to_server.push_back(encode(cached.result));
         }
     }
@@ -200,7 +197,7 @@ void BoardLink::send_result(AckType type, std::uint32_t request_id, std::uint32_
     if (request_session_id != server_session_) {
         return;
     }
-    cache_.push_back({type, request_id, std::move(result), false, 0, now + kResultResendMs});
+    cache_.push_back({type, request_id, std::move(result), false, 0, now + kResendPeriodMs});
     if (cache_.size() > kCachedResults) {
         cache_.pop_front();
     }

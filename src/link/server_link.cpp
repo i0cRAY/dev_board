@@ -4,15 +4,12 @@
 #include <utility>
 #include <variant>
 
+#include "link/reliability.h"
 #include "link/wire.h"
 
 namespace dev_board::link {
 
 namespace {
-
-// §9.1 請求 300 ms 內沒收到 ack 就重送，最多 3 次
-constexpr std::chrono::milliseconds kRequestResendMs{300};
-constexpr int kMaxRequestResends = 3;
 
 // §9.1 ack 後 2.5 秒沒有結果，用同一個 request_id 再送一次
 constexpr std::chrono::milliseconds kResultWaitMs{2500};
@@ -101,18 +98,30 @@ void ServerLink::resend(std::optional<Awaited>& awaited, Now now, std::vector<Re
         return;
     }
     if (!awaited->acked_at) {
-        if (awaited->resends < kMaxRequestResends && now >= awaited->sent_at + kRequestResendMs) {
-            ++awaited->resends;
-            awaited->sent_at = now;
-            to_board.push_back({awaited->request_id, encode(awaited->request), awaited->request});
-        }
-    } else if (!awaited->asked_again && now >= *awaited->acked_at + kResultWaitMs) {
-        // 再問一次的請求跟一般請求一樣：沒收到 ack 就照 300 ms 重送，最多 3 次（M2 06 使用者決定）
-        awaited->asked_again = true;
-        awaited->acked_at.reset();
-        awaited->resends = 0;
-        awaited->sent_at = now;
-        to_board.push_back({awaited->request_id, encode(awaited->request), awaited->request});
+        resend_unacked(*awaited, now, to_board);
+    } else {
+        ask_again(*awaited, now, to_board);
+    }
+}
+
+// §9.1：請求 300 ms 內沒收到 ack 就重送，最多 3 次
+void ServerLink::resend_unacked(Awaited& awaited, Now now, std::vector<Request>& to_board) {
+    if (awaited.resends < kMaxResends && now >= awaited.sent_at + kResendPeriodMs) {
+        ++awaited.resends;
+        awaited.sent_at = now;
+        to_board.push_back({awaited.request_id, encode(awaited.request), awaited.request});
+    }
+}
+
+// §9.1：ack 後 2.5 秒沒有結果，用同一個 request_id 再送一次。再問的請求跟一般請求一樣：
+// 沒收到 ack 就照 300 ms 重送，最多 3 次（M2 06 使用者決定）
+void ServerLink::ask_again(Awaited& awaited, Now now, std::vector<Request>& to_board) {
+    if (!awaited.asked_again && now >= *awaited.acked_at + kResultWaitMs) {
+        awaited.asked_again = true;
+        awaited.acked_at.reset();
+        awaited.resends = 0;
+        awaited.sent_at = now;
+        to_board.push_back({awaited.request_id, encode(awaited.request), awaited.request});
     }
 }
 

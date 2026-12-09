@@ -85,8 +85,8 @@ private:
     struct FeedRequest {
         BoardLink& link;
         std::uint32_t session_id;
-        Now now;      // 收到請求的時間：交給核心用
-        Now sent_at;  // 現在這個事件的時間：結果在這時送出，重送的 300 ms 從這時算
+        Now received_at;  // 收到請求的時間：交給核心用
+        Now sent_at;      // 現在這個事件的時間：結果在這時送出，重送的 300 ms 從這時算
         std::vector<Datagram>& to_server;
         void operator()(const SuggestRequest& request) const;
         void operator()(const CheckRequest& request) const;

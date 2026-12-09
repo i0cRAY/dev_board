@@ -3,6 +3,8 @@
 #include <cmath>
 #include <utility>
 
+#include "core/angle.h"
+
 namespace dev_board::synthetic {
 
 namespace {
@@ -14,7 +16,12 @@ constexpr double kHighHoverHeightM = 7.5;
 constexpr double kHolePitDepthM = 0.5;
 // 11° 的坡超過 max_slope_deg（10°）是 slope（§7）
 constexpr double kSlopeDeg = 11.0;
-constexpr double kPi = 3.14159265358979323846;
+// 預設設定（config/dev_board.json）的格子和 Z：細格 0.25 m（§6 grid.cell_size_m）、Z 是 ±0.5 m（zone.width_m 1.0）。
+// 場景表照這個預設寫，改了設定檔要改場景
+constexpr double kCellM = 0.25;
+constexpr double kZoneHalfM = 0.5;
+// 外圈外緣：Z 往外 0.75 m（zone.landing_offset_m 0.5 進位到格子加一格）
+constexpr double kRingHalfM = 1.25;
 // 確認的幀數（§11 drop_check.frames）。場景表寫的是 10 幀，不跟設定檔連動，改了設定檔要改場景
 constexpr std::size_t kCheckFrames = 10;
 
@@ -53,9 +60,9 @@ PixelRect over_ground(const Config::Camera& camera, double x0, double x1, double
 NamedScene check_frames(std::size_t hole_frames, std::size_t slope_frames) {
     NamedScene scene = flat(kHoverHeightM);
     SceneVariant hole;
-    hole.scene.pits.push_back({{-0.25, 0.25, -0.25, 0.25}, kHolePitDepthM});
+    hole.scene.pits.push_back({{-kCellM, kCellM, -kCellM, kCellM}, kHolePitDepthM});
     SceneVariant slope;
-    slope.scene.rise_per_east = std::tan(kSlopeDeg * kPi / 180.0);
+    slope.scene.rise_per_east = std::tan(kSlopeDeg * kDegree);
     scene.variants.push_back(std::move(hole));
     scene.variants.push_back(std::move(slope));
     scene.cycle.assign(kCheckFrames - hole_frames - slope_frames, 0);
@@ -66,45 +73,76 @@ NamedScene check_frames(std::size_t hole_frames, std::size_t slope_frames) {
 
 }  // namespace
 
+namespace {
+
+using Builder = NamedScene (*)(const Config::Camera& camera);
+
+struct Entry {
+    const char* name;
+    Builder build;
+};
+
+// 名字和場景只在這張表對應一次（順序照 manual-tests）
+const std::vector<Entry>& scene_table() {
+    static const std::vector<Entry> table = {
+        {"flat-3m", [](const Config::Camera&) { return flat(kHoverHeightM); }},
+        {"flat-7.5m", [](const Config::Camera&) { return flat(kHighHoverHeightM); }},
+        // Z 內 2×2 格：x、y 都是 0～2 格
+        {"zone-2x2-invalid",
+         [](const Config::Camera& camera) {
+             return invalid_pixels({over_ground(camera, 0.0, 2 * kCellM, 0.0, 2 * kCellM)});
+         }},
+        {"zone-row-invalid",
+         [](const Config::Camera& camera) {
+             return invalid_pixels({over_ground(camera, 0.0, kCellM, 0.0, 6 * kCellM)});
+         }},
+        // Z 的四個角落各一格，彼此不相鄰
+        {"zone-4-cells-invalid",
+         [](const Config::Camera& camera) {
+             return invalid_pixels({over_ground(camera, -kZoneHalfM, -kZoneHalfM + kCellM, -kZoneHalfM, -kZoneHalfM + kCellM),
+                                    over_ground(camera, -kZoneHalfM, -kZoneHalfM + kCellM, kZoneHalfM - kCellM, kZoneHalfM),
+                                    over_ground(camera, kZoneHalfM - kCellM, kZoneHalfM, -kZoneHalfM, -kZoneHalfM + kCellM),
+                                    over_ground(camera, kZoneHalfM - kCellM, kZoneHalfM, kZoneHalfM - kCellM, kZoneHalfM)});
+         }},
+        {"zone-all-invalid",
+         [](const Config::Camera& camera) {
+             return invalid_pixels({over_ground(camera, -kZoneHalfM, kZoneHalfM, -kZoneHalfM, kZoneHalfM)});
+         }},
+        {"check-8ok-2hole", [](const Config::Camera&) { return check_frames(2, 0); }},
+        {"check-7ok-3hole", [](const Config::Camera&) { return check_frames(3, 0); }},
+        {"check-4ok-3hole-3slope", [](const Config::Camera&) { return check_frames(3, 3); }},
+    };
+    return table;
+}
+
+}  // namespace
+
 const std::vector<std::string>& scene_names() {
-    static const std::vector<std::string> names = {
-        "flat-3m",          "flat-7.5m",       "zone-2x2-invalid",     "zone-row-invalid", "zone-4-cells-invalid",
-        "zone-all-invalid", "check-8ok-2hole", "check-7ok-3hole", "check-4ok-3hole-3slope"};
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> result;
+        for (const Entry& entry : scene_table()) {
+            result.push_back(entry.name);
+        }
+        return result;
+    }();
     return names;
 }
 
 std::optional<NamedScene> find_scene(const std::string& name, const Config::Camera& camera) {
-    if (name == "flat-3m") {
-        return flat(kHoverHeightM);
-    }
-    if (name == "flat-7.5m") {
-        return flat(kHighHoverHeightM);
-    }
-    if (name == "zone-2x2-invalid") {
-        return invalid_pixels({over_ground(camera, 0.0, 0.5, 0.0, 0.5)});
-    }
-    if (name == "zone-row-invalid") {
-        return invalid_pixels({over_ground(camera, 0.0, 0.25, 0.0, 1.5)});
-    }
-    if (name == "zone-4-cells-invalid") {
-        return invalid_pixels({over_ground(camera, -0.5, -0.25, -0.5, -0.25),
-                                       over_ground(camera, -0.5, -0.25, 0.25, 0.5),
-                                       over_ground(camera, 0.25, 0.5, -0.5, -0.25),
-                                       over_ground(camera, 0.25, 0.5, 0.25, 0.5)});
-    }
-    if (name == "zone-all-invalid") {
-        return invalid_pixels({over_ground(camera, -0.5, 0.5, -0.5, 0.5)});
-    }
-    if (name == "check-8ok-2hole") {
-        return check_frames(2, 0);
-    }
-    if (name == "check-7ok-3hole") {
-        return check_frames(3, 0);
-    }
-    if (name == "check-4ok-3hole-3slope") {
-        return check_frames(3, 3);
+    for (const Entry& entry : scene_table()) {
+        if (name == entry.name) {
+            return entry.build(camera);
+        }
     }
     return std::nullopt;
+}
+
+std::vector<std::vector<std::uint16_t>> synthesize_variants(const NamedScene& scene, const Config::Camera& camera) {
+    std::vector<std::vector<std::uint16_t>> depths;
+    for (const SceneVariant& variant : scene.variants) {
+        depths.push_back(synthesize_depth(variant.scene, camera, scene.pose, variant.options));
+    }
+    return depths;
 }
 
 }  // namespace dev_board::synthetic

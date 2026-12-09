@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,5 +31,9 @@ const std::vector<std::string>& scene_names();
 
 // 照設定檔的相機內參展開名字對應的場景，沒有這個名字回空的
 std::optional<NamedScene> find_scene(const std::string& name, const Config::Camera& camera);
+
+// 每個 variants 合成一張降採樣後的深度（公釐），順序跟 variants 一樣。相機或場景不合理時丟 std::invalid_argument
+// （見 synthesize_depth）
+std::vector<std::vector<std::uint16_t>> synthesize_variants(const NamedScene& scene, const Config::Camera& camera);
 
 }  // namespace dev_board::synthetic

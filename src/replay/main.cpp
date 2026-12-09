@@ -370,10 +370,7 @@ void run(const dev_board::Config& config, const LiveOptions& options) {
     if (!scene) {
         throw std::runtime_error("unknown scene " + options.scene);
     }
-    std::vector<std::vector<std::uint16_t>> depths;
-    for (const dev_board::synthetic::SceneVariant& variant : scene->variants) {
-        depths.push_back(dev_board::synthetic::synthesize_depth(variant.scene, config.camera, scene->pose, variant.options));
-    }
+    const std::vector<std::vector<std::uint16_t>> depths = dev_board::synthetic::synthesize_variants(*scene, config.camera);
     const dev_board::Intrinsics& k = config.camera.depth;
     FrameServer server(config.network.depth_port);
     MavlinkSender mavlink(config.network);
@@ -394,14 +391,14 @@ void run(const dev_board::Config& config, const LiveOptions& options) {
     Schedule attitudes(kAttitudePerSecond, start);
     Schedule positions(kPositionPerSecond, start);
     KeyInput keys;
-    Switches on;
+    Switches switches;
     std::uint32_t frame_id = 0;
     while (!dev_board::program::stop_requested()) {
         for (const char key : keys.pending()) {
-            on.press(key);
+            switches.press(key);
         }
         const Clock::time_point now = Clock::now();
-        if (const std::optional<Clock::time_point> at = frames.due(now); at && on.depth_on) {
+        if (const std::optional<Clock::time_point> at = frames.due(now); at && switches.depth_on) {
             const std::vector<std::uint16_t>& depth = depths[scene->cycle[frame_id % scene->cycle.size()]];
             server.offer(dev_board::link::encode_depth_frame(
                 dev_board::DepthFrame{frame_id, static_cast<std::uint64_t>(sim_time_ms(*at)), k.width, k.height, depth}));
@@ -409,10 +406,10 @@ void run(const dev_board::Config& config, const LiveOptions& options) {
         }
         // time_boot_ms 是無號的：負偏移的前幾秒沒有對得上的時間，不送
         const auto mavlink_time_ms = [&](Clock::time_point at) { return sim_time_ms(at) + options.mavlink_offset_ms; };
-        if (const std::optional<Clock::time_point> at = attitudes.due(now); at && on.mavlink_on && mavlink_time_ms(*at) >= 0) {
+        if (const std::optional<Clock::time_point> at = attitudes.due(now); at && switches.mavlink_on && mavlink_time_ms(*at) >= 0) {
             mavlink.send_attitude(static_cast<std::uint32_t>(mavlink_time_ms(*at)));
         }
-        if (const std::optional<Clock::time_point> at = positions.due(now); at && on.mavlink_on && mavlink_time_ms(*at) >= 0) {
+        if (const std::optional<Clock::time_point> at = positions.due(now); at && switches.mavlink_on && mavlink_time_ms(*at) >= 0) {
             mavlink.send_position(static_cast<std::uint32_t>(mavlink_time_ms(*at)), scene->pose);
         }
         server.serve(std::min({frames.next(), attitudes.next(), positions.next()}));

@@ -97,7 +97,8 @@
 | 2.27 | 回放程式給錯的選項：`--scene nope`、`--fps 0`、`--fps 1001`、`--mavlink-offset-ms abc`、`--fps`（沒給值）、`7.5`（M2 05 的位置參數）、`--play x --fps 5` | 都印一行說哪個選項錯在哪（`7.5` 是 `'7.5' is not an option`）、再印用法和場景清單，結束碼 2，不會啟動 |
 | 2.28 | 在終端機前景執行回放程式，按 `d`、`m`、`x`、`d`（不按 Enter），Ctrl-C | 每個 `d`、`m` 印一行（`depth stopped`、`MAVLink stopped`、`depth resumed`），`x` 不理、按鍵不回顯；結束後 `stty -a` 是 `icanon`、`echo` |
 | 2.29 | 在互動 shell 用 `&` 背景執行回放程式，在 shell 打字按 Enter，`jobs`；再 `fg`，按 `d`，Ctrl-C | `jobs` 是執行中，不是 `suspended (tty input)`；打的字進 shell；`fg` 之後 `d` 有反應；結束後終端機還原 |
-| 2.30 | 前景執行、Ctrl-Z、`bg`、`kill -TERM %1` | 程式結束（`jobs` 空的），不是停住；終端機設定沒被蓋掉（shell 的 `stty -a` 是 `icanon`、`echo`） |
+| 2.30 | 前景執行、Ctrl-Z、`bg`、`kill -TERM %1`（bash 和 zsh 各做一次） | 程式結束（`jobs` 空的），不是停住；shell 的提示列沒被蓋掉：打幾個字再按方向鍵左，行編輯正常（不會印出 `^[[D`） |
+| 2.32 | 前景執行、Ctrl-Z、`fg`，按 `d`（不按 Enter），Ctrl-C | `fg` 之後 `d` 馬上印 `depth stopped`、不回顯；結束後 `stty -a` 是 `icanon`、`echo` |
 | 2.31 | `printf 'dmd\n' \| build/pc-debug/replay config/dev_board.json`（stdin 是管線） | 依序印 `depth stopped`、`MAVLink stopped`、`depth resumed`；管線關了之後程式照常跑 |
 
 ### 錄檔和回放

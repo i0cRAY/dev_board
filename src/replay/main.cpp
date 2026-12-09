@@ -288,7 +288,7 @@ class KeyInput {
 public:
     KeyInput() : on_terminal_(isatty(STDIN_FILENO) != 0) {}
     ~KeyInput() {
-        if (restore_ && still_raw()) {
+        if (restore_ && still_ours()) {
             // 前景啟動、Ctrl-Z、bg 之後收到結束訊號時，這時在背景：tcsetattr 會收到 SIGTTOU 被停住，程式結束不了。
             // 暫時忽略 SIGTTOU 才還原得了終端機
             struct sigaction ignore {};
@@ -327,11 +327,16 @@ public:
 private:
     static bool in_foreground() { return tcgetpgrp(STDIN_FILENO) == getpgrp(); }
 
-    // 終端機還是我們設的逐字元模式才還原。Ctrl-Z 之後 shell 已經換回它自己的設定（或別的程式，例如 vim，在用），
-    // 這時再寫回開始時存的設定會蓋掉別人的
-    static bool still_raw() {
+    // 逐字元模式：沒有行編輯（ICANON）也不回顯（ECHO）
+    static bool is_raw(const termios& modes) { return (modes.c_lflag & (ICANON | ECHO)) == 0; }
+
+    // 終端機還是我們剛才設的模式才還原：Ctrl-Z 之後 shell 已經換回它自己的設定，shell 的提示列（例如 readline）
+    // 也是 ICANON、ECHO 都關，只看這兩個旗標會把它當成我們的，寫回開始時存的設定就蓋掉了 shell 的。
+    // 所以整組輸入、輸出、本地旗標都要跟我們設的一樣
+    bool still_ours() const {
         termios now{};
-        return tcgetattr(STDIN_FILENO, &now) == 0 && (now.c_lflag & (ICANON | ECHO)) == 0;
+        return tcgetattr(STDIN_FILENO, &now) == 0 && now.c_iflag == raw_.c_iflag && now.c_oflag == raw_.c_oflag &&
+               now.c_lflag == raw_.c_lflag;
     }
 
     // 在前景時確認終端機是逐字元模式。每次都看，因為 Ctrl-Z 之後 shell 會換回它自己的設定，fg 回來要再設一次
@@ -340,19 +345,18 @@ private:
             return;
         }
         termios now{};
-        if (tcgetattr(STDIN_FILENO, &now) != 0 || (now.c_lflag & (ICANON | ECHO)) == 0) {
+        if (tcgetattr(STDIN_FILENO, &now) != 0 || is_raw(now)) {
             return;
         }
-        if (!restore_) {
-            saved_ = now;  // 第一次：之後結束時還原成這個
-        }
-        termios raw = now;
-        raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
-        restore_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0 || restore_;
+        saved_ = now;  // 結束時還原成進入逐字元模式之前的樣子
+        raw_ = now;
+        raw_.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
+        restore_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw_) == 0;
     }
 
     bool on_terminal_;
-    termios saved_{};
+    termios saved_{};  // 進入逐字元模式之前的設定
+    termios raw_{};    // 我們設的逐字元模式
     bool restore_ = false;
     bool closed_ = false;
 };

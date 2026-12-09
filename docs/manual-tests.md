@@ -4,14 +4,14 @@
 
 - 每個里程碑做完時跑它那一節；M6 再把全部跑一次
 - 每跑一項，在下面的紀錄表寫日期、版本（`git rev-parse --short HEAD`）、結果；不過的寫看到什麼
-- 工具還沒做的（回放程式、橋接程式）標了「M2 做」或「M3 做」，指令到時候補
+- 工具還沒做的（橋接程式）標了「M3 做」，指令到時候補
 
 ## 共通：每次開始前
 
 - [ ] `git status` 乾淨，記下 commit
 - [ ] `ctest --preset pc-debug` 全過
 - [ ] 確認 `config/dev_board.json` 的連線（IP、port）和這次的環境一致
-- [ ] 打開回放紀錄（M2 做），每項測試都留一份，出問題可以回放
+- [ ] 打開回放紀錄：開發板程式加 `--record <檔案>`（PC 上才開，H1V1 的 rootfs 是 ramdisk 不要錄），每項測試都留一份，出問題可以離線回放（M2 一節的「錄檔和回放」）
 
 ## M2 通訊：回放程式＋假 server（PC）
 
@@ -33,6 +33,24 @@
 
   ```bash
   build/pc-debug/dev_board config/dev_board.json
+  ```
+
+- 錄檔和回放（M2 08）：開發板程式加 `--record <檔案>`，把交給開發板端 `link` 的每個輸入（TCP 收到的位元組、MAVLink、server 的 datagram、時間前進、斷線和重連）連同本機時間寫進檔案（二進位，一秒約 1 MB，格式見 `src/link/recording.h`）。檔頭記這次的 `session_id`；回放要用錄的時候同一份設定檔
+
+  ```bash
+  build/pc-debug/dev_board config/dev_board.json --record rec.bin
+  ```
+
+  離線回放：不開 socket，照錄檔裡的本機時間把輸入依序餵給開發板端 `link`，把它要送的 datagram 解碼後一行一行印出來，格式跟假 server 寫的檔案一樣（`session_id` 也是錄的那一次的），同一份錄檔每次印的都一樣
+
+  ```bash
+  build/pc-debug/dev_board config/dev_board.json --replay-offline rec.bin
+  ```
+
+  走網路播回去：回放程式等開發板連上，照錄檔裡的相對時間送 TCP 位元組（一幀一幀）和 MAVLink；server 的 datagram 不送，要的話在假 server 重按。播完印一行就結束
+
+  ```bash
+  build/pc-debug/replay config/dev_board.json --play rec.bin
   ```
 
 ### 基本流程
@@ -67,6 +85,14 @@
 | 2.14b | `depth_host` 設成同網段沒開機的位址 | `connect timed out`、`No route to host` 各印一次，不輪流洗版 |
 | 2.14c | 每次連上就送數值不同的亂碼、或把錯亂的表頭分兩次送 | `corrupt frame header` 只印一次，不會每秒交替印 `connected` 和 `lost` |
 | 2.14d | 上面任一種之後換正常回放程式，再停掉 | 切出第一幀時印一次 `connected`；停掉後 `lost`／`cannot reach` 照印 |
+
+### 錄檔和回放
+
+| # | 步驟 | 通過 |
+| - | ---- | ---- |
+| 2.22 | 開發板程式加 `--record rec.bin`，回放 3 m 平地，假 server 按「推薦」、「確認」各一次，Ctrl-C 結束三支程式。再 `--replay-offline rec.bin` 兩次，輸出各存成檔案 | 兩次輸出完全一樣；跟假 server 的 log 檔逐行相同（`diff` 沒有差別） |
+| 2.23 | 開新的假 server、開發板程式（不加 `--record`），回放程式 `--play rec.bin` | 播完印 `recording finished`；假 server 的 `height` 的 `agl` 都是 3.000，heartbeat `state=ok`、`fps` 約 30 |
+| 2.24 | 錄檔用 `head -c` 剪掉尾巴，離線回放和 `--play` | 都印「最後一個輸入不完整」的警告，前面的照回放；不是錄檔的檔案（例如假 server 的 log）回報 `not a recording`、結束碼 1 |
 
 ### 回放場景（複驗）
 

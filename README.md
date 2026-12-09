@@ -32,6 +32,20 @@ build/pc-debug/replay config/dev_board.json
 build/pc-debug/dev_board config/dev_board.json
 ```
 
+錄檔和離線回放（PC 上；H1V1 的 rootfs 是 ramdisk，不要錄）：
+
+```bash
+build/pc-debug/dev_board config/dev_board.json --record rec.bin
+```
+
+```bash
+build/pc-debug/dev_board config/dev_board.json --replay-offline rec.bin
+```
+
+```bash
+build/pc-debug/replay config/dev_board.json --play rec.bin
+```
+
 `pc-debug` 開 ASan＋UBSan；量時間用 `pc-release`。
 
 開 PR 和推到 main 時，GitHub Actions 會跑 `pc-debug` 和 `pc-release`（[ci.yml](.github/workflows/ci.yml)）。`h1v1` 的工具鏈不能公開，要在本機跑。
@@ -68,7 +82,7 @@ qemu-aarch64-static -L ~/toolchains/aarch64-ca73-linux-gnueabihf-10.4.0/aarch64-
 | ---- | ---- |
 | `config/dev_board.json` | §11 參數、連線、相機內參 |
 | `src/core/` | 判斷核心：不碰網路的函式庫 |
-| `src/link/` | 通訊的純邏輯：開發板和 server 兩端、暫定編碼（`wire.cpp`），不開 socket、不讀時鐘 |
+| `src/link/` | 通訊的純邏輯：開發板和 server 兩端、暫定編碼（`wire.cpp`）、錄檔和離線回放，不開 socket、不讀時鐘 |
 | `src/downsample/` | 深度降採樣，橋接程式和合成深度共用，不依賴其他程式 |
 | `src/synthetic/` | 合成深度：不用 Gazebo 產生深度幀，測試和回放程式用 |
 | `src/dev_board/` | 開發板主程式：socket 和 poll 迴圈 |

@@ -3,6 +3,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -28,20 +29,28 @@
 #include "link/recording.h"
 #include "program/stop_signal.h"
 #include "program/udp.h"
+#include "synthetic/scenes.h"
 #include "synthetic/synthetic_depth.h"
 
 // 回放程式：沒有 Gazebo 時代替橋接程式和 PX4，當 TCP server 送合成深度、用 UDP 送 MAVLink（M2 spec「模組」、§4）。
-// 現在只有平地的場景（高度從命令列給）、30 FPS；場景、FPS、MAVLink 時間偏移在 M2 07 加。
-// --play 播開發板錄的檔（M2 08）
+// --scene 選 src/synthetic/scenes.h 的具名場景，--fps 調深度的 FPS，--mavlink-offset-ms 讓 MAVLink 的時間跟深度幀差一個
+// 偏移；執行中按 d、m 停掉／恢復深度、MAVLink（M2 07）。--play 播開發板錄的檔（M2 08）
 namespace {
 
 using Clock = std::chrono::steady_clock;
 using Bytes = std::vector<std::uint8_t>;
 
-// 相機 FPS（§4 約 30 FPS）
-constexpr int kFramesPerSecond = 30;
-// 平地離地高度的預設值：3 m（manual-tests 的 M2 一節）。命令列可以改，2.3、2.4 用 7.5 m（M2 05 使用者決定 O1）
-constexpr double kDefaultHoverHeightM = 3.0;
+// 相機 FPS 的預設值（§4 約 30 FPS）；命令列可以改（manual-tests 2.11 用 5）
+constexpr int kDefaultFramesPerSecond = 30;
+// 命令列 FPS 的上限：再高沒有意義，也避免時間表的週期變 0
+constexpr int kMaxFramesPerSecond = 1000;
+// 預設場景：平地離地 3 m（manual-tests 的 M2 一節）
+constexpr const char* kDefaultScene = "flat-3m";
+// MAVLink 時間偏移的上限（毫秒）：time_boot_ms 是 32 位元，偏移太大會繞回去
+constexpr std::int64_t kMaxMavlinkOffsetMs = 1'000'000'000;
+// 執行中的按鍵（M2 07）：切換停掉／恢復
+constexpr char kDepthKey = 'd';
+constexpr char kMavlinkKey = 'm';
 // 播錄檔時等開發板連上、送完最後一幀，每次最多等這麼久就回頭看要不要結束
 constexpr std::chrono::milliseconds kWaitForBoard{100};
 // PX4 onboard 模式預設的頻率（§4、M2 spec Q8）
@@ -271,40 +280,125 @@ private:
     Clock::time_point next_;
 };
 
-void run(const dev_board::Config& config, double hover_height_m) {
-    dev_board::synthetic::Pose pose;
-    pose.down_m = -hover_height_m;
-    const std::vector<std::uint16_t> depth_mm =
-        dev_board::synthetic::synthesize_depth(dev_board::synthetic::Scene{}, config.camera, pose);
+// 從終端機（或管線）收執行中的按鍵。stdin 是終端機時切成逐字元模式，按鍵不用 Enter；結束時還原
+class KeyInput {
+public:
+    KeyInput() {
+        // 背景執行時（行程群組不是終端機的前景）改終端機設定會被 SIGTTOU 停掉，那就不改
+        if (isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) == getpgrp() && tcgetattr(STDIN_FILENO, &saved_) == 0) {
+            termios raw = saved_;
+            raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
+            restore_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        }
+    }
+    ~KeyInput() {
+        if (restore_) {
+            tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+        }
+    }
+    KeyInput(const KeyInput&) = delete;
+    KeyInput& operator=(const KeyInput&) = delete;
+
+    // 這一刻已經按下、還沒讀的鍵，不等。stdin 關了（EOF、管線的另一端關掉）之後都回空的
+    std::string pending() {
+        std::string keys;
+        pollfd fd = {STDIN_FILENO, POLLIN, 0};
+        if (closed_ || poll(&fd, 1, 0) <= 0) {
+            return keys;
+        }
+        char buffer[64];
+        const ssize_t got = (fd.revents & POLLIN) ? read(STDIN_FILENO, buffer, sizeof(buffer)) : 0;
+        if (got > 0) {
+            keys.assign(buffer, static_cast<std::size_t>(got));
+        } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+            closed_ = true;
+        }
+        return keys;
+    }
+
+private:
+    termios saved_{};
+    bool restore_ = false;
+    bool closed_ = false;
+};
+
+// 深度和 MAVLink 各自能停掉、恢復（manual-tests 2.6～2.9）：停掉時照排定的時間往前走，只是不送，
+// 恢復後的深度幀 sim time 和 MAVLink 的 time_boot_ms 照樣是現在的時間，接收端看到的就是一段空白
+struct Switches {
+    bool depth_on = true;
+    bool mavlink_on = true;
+
+    void press(char key) {
+        if (key == kDepthKey) {
+            depth_on = !depth_on;
+            std::printf("depth %s\n", depth_on ? "resumed" : "stopped");
+        } else if (key == kMavlinkKey) {
+            mavlink_on = !mavlink_on;
+            std::printf("MAVLink %s\n", mavlink_on ? "resumed" : "stopped");
+        } else {
+            return;
+        }
+        std::fflush(stdout);
+    }
+};
+
+// 命令列：沒給的用預設值
+struct LiveOptions {
+    std::string scene = kDefaultScene;
+    int frames_per_second = kDefaultFramesPerSecond;
+    std::int64_t mavlink_offset_ms = 0;
+};
+
+void run(const dev_board::Config& config, const LiveOptions& options) {
+    const std::optional<dev_board::synthetic::NamedScene> scene =
+        dev_board::synthetic::find_scene(options.scene, config.camera);
+    if (!scene) {
+        throw std::runtime_error("unknown scene " + options.scene);
+    }
+    std::vector<std::vector<std::uint16_t>> depths;
+    for (const dev_board::synthetic::SceneVariant& variant : scene->variants) {
+        depths.push_back(dev_board::synthetic::synthesize_depth(variant.scene, config.camera, scene->pose, variant.options));
+    }
     const dev_board::Intrinsics& k = config.camera.depth;
     FrameServer server(config.network.depth_port);
     MavlinkSender mavlink(config.network);
-    std::printf("listening on TCP port %d, flat ground %.1f m at %d FPS; MAVLink to %s:%d (ATTITUDE %d Hz, "
-                "LOCAL_POSITION_NED %d Hz)\n",
-                config.network.depth_port, hover_height_m, kFramesPerSecond, config.network.board_host.c_str(),
-                config.network.mavlink_port, kAttitudePerSecond, kPositionPerSecond);
+    std::printf("listening on TCP port %d, scene %s at %d FPS; MAVLink to %s:%d (ATTITUDE %d Hz, LOCAL_POSITION_NED "
+                "%d Hz, time offset %+lld ms)\nkeys: %c stops or resumes depth, %c stops or resumes MAVLink\n",
+                config.network.depth_port, options.scene.c_str(), options.frames_per_second,
+                config.network.board_host.c_str(), config.network.mavlink_port, kAttitudePerSecond, kPositionPerSecond,
+                static_cast<long long>(options.mavlink_offset_ms), kDepthKey, kMavlinkKey);
     std::fflush(stdout);
 
-    // sim time 從啟動算起（毫秒）：深度幀的 timestamp 和 MAVLink 的 time_boot_ms 同一個零點（§4、M2 spec「模組」）
+    // sim time 從啟動算起（毫秒）：深度幀的 timestamp 和 MAVLink 的 time_boot_ms 同一個零點（§4、M2 spec「模組」），
+    // MAVLink 再加命令列的偏移（manual-tests 2.9）
     const Clock::time_point start = Clock::now();
     const auto sim_time_ms = [start](Clock::time_point at) {
         return std::chrono::duration_cast<std::chrono::milliseconds>(at - start).count();
     };
-    Schedule frames(kFramesPerSecond, start);
+    Schedule frames(options.frames_per_second, start);
     Schedule attitudes(kAttitudePerSecond, start);
     Schedule positions(kPositionPerSecond, start);
+    KeyInput keys;
+    Switches on;
     std::uint32_t frame_id = 0;
     while (!dev_board::program::stop_requested()) {
+        for (const char key : keys.pending()) {
+            on.press(key);
+        }
         const Clock::time_point now = Clock::now();
-        if (const std::optional<Clock::time_point> at = frames.due(now)) {
-            server.offer(dev_board::link::encode_depth_frame(dev_board::DepthFrame{
-                frame_id++, static_cast<std::uint64_t>(sim_time_ms(*at)), k.width, k.height, depth_mm}));
+        if (const std::optional<Clock::time_point> at = frames.due(now); at && on.depth_on) {
+            const std::vector<std::uint16_t>& depth = depths[scene->cycle[frame_id % scene->cycle.size()]];
+            server.offer(dev_board::link::encode_depth_frame(
+                dev_board::DepthFrame{frame_id, static_cast<std::uint64_t>(sim_time_ms(*at)), k.width, k.height, depth}));
+            ++frame_id;
         }
-        if (const std::optional<Clock::time_point> at = attitudes.due(now)) {
-            mavlink.send_attitude(static_cast<std::uint32_t>(sim_time_ms(*at)));
+        // time_boot_ms 是無號的：負偏移的前幾秒沒有對得上的時間，不送
+        const auto mavlink_time_ms = [&](Clock::time_point at) { return sim_time_ms(at) + options.mavlink_offset_ms; };
+        if (const std::optional<Clock::time_point> at = attitudes.due(now); at && on.mavlink_on && mavlink_time_ms(*at) >= 0) {
+            mavlink.send_attitude(static_cast<std::uint32_t>(mavlink_time_ms(*at)));
         }
-        if (const std::optional<Clock::time_point> at = positions.due(now)) {
-            mavlink.send_position(static_cast<std::uint32_t>(sim_time_ms(*at)), pose);
+        if (const std::optional<Clock::time_point> at = positions.due(now); at && on.mavlink_on && mavlink_time_ms(*at) >= 0) {
+            mavlink.send_position(static_cast<std::uint32_t>(mavlink_time_ms(*at)), scene->pose);
         }
         server.serve(std::min({frames.next(), attitudes.next(), positions.next()}));
     }
@@ -436,35 +530,94 @@ void play_recording(const dev_board::Config& config, const std::string& path) {
     std::fflush(stdout);
 }
 
-// 命令列的高度：正的有限數字，整串都要是數字。不是的話回空的
-std::optional<double> parse_height(const char* text) {
+// 命令列的整數：整串都要是數字，在 [low, high] 裡。不是的話回空的
+std::optional<std::int64_t> parse_integer(const char* text, std::int64_t low, std::int64_t high) {
     char* end = nullptr;
-    const double value = std::strtod(text, &end);
-    if (end == text || *end != '\0' || !std::isfinite(value) || value <= 0) {
+    errno = 0;
+    const long long value = std::strtoll(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE || value < low || value > high) {
         return std::nullopt;
     }
     return value;
 }
 
+struct Arguments {
+    LiveOptions live;
+    std::optional<std::string> play;  // --play 的錄檔
+};
+
+// 解析 argv[2] 以後的選項，場景要是 scene_names() 裡的。--play 不能跟 --scene、--fps、--mavlink-offset-ms 一起用（播錄檔不用它們）。錯的回空的
+std::optional<Arguments> parse_arguments(int argc, char** argv) {
+    Arguments arguments;
+    bool live_option_given = false;
+    for (int i = 2; i < argc; i += 2) {
+        const std::string option = argv[i];
+        if (i + 1 >= argc) {
+            return std::nullopt;
+        }
+        const char* value = argv[i + 1];
+        if (option == "--play") {
+            arguments.play = value;
+        } else if (option == "--scene") {
+            const std::vector<std::string>& names = dev_board::synthetic::scene_names();
+            if (std::find(names.begin(), names.end(), value) == names.end()) {
+                return std::nullopt;
+            }
+            arguments.live.scene = value;
+            live_option_given = true;
+        } else if (option == "--fps") {
+            const std::optional<std::int64_t> fps = parse_integer(value, 1, kMaxFramesPerSecond);
+            if (!fps) {
+                return std::nullopt;
+            }
+            arguments.live.frames_per_second = static_cast<int>(*fps);
+            live_option_given = true;
+        } else if (option == "--mavlink-offset-ms") {
+            const std::optional<std::int64_t> offset = parse_integer(value, -kMaxMavlinkOffsetMs, kMaxMavlinkOffsetMs);
+            if (!offset) {
+                return std::nullopt;
+            }
+            arguments.live.mavlink_offset_ms = *offset;
+            live_option_given = true;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (arguments.play && live_option_given) {
+        return std::nullopt;
+    }
+    return arguments;
+}
+
+void print_usage(const char* program) {
+    std::string scenes;
+    for (const std::string& name : dev_board::synthetic::scene_names()) {
+        scenes += (scenes.empty() ? "" : ", ") + name;
+    }
+    std::fprintf(stderr,
+                 "usage: %s <config.json> [--scene <name>] [--fps <1-%d>] [--mavlink-offset-ms <milliseconds>]\n"
+                 "       %s <config.json> --play <recording file>\n"
+                 "scenes (default %s): %s\n"
+                 "keys while running: %c stops or resumes depth, %c stops or resumes MAVLink\n",
+                 program, kMaxFramesPerSecond, program, kDefaultScene, scenes.c_str(), kDepthKey, kMavlinkKey);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    const bool play = argc == 4 && std::strcmp(argv[2], "--play") == 0;
-    const std::optional<double> height_m = argc == 3 ? parse_height(argv[2]) : std::optional<double>(kDefaultHoverHeightM);
-    if (!play && ((argc != 2 && argc != 3) || !height_m)) {
-        std::fprintf(stderr,
-                     "usage: %s <config.json> [flat ground height in metres, default %.1f]\n"
-                     "       %s <config.json> --play <recording file>\n",
-                     argv[0], kDefaultHoverHeightM, argv[0]);
+    const std::optional<Arguments> arguments = argc >= 2 ? parse_arguments(argc, argv) : std::nullopt;
+    if (!arguments) {
+        print_usage(argv[0]);
         return 2;
     }
     dev_board::program::handle_stop_signals();
     try {
-        if (play) {
-            play_recording(dev_board::load_config(argv[1]), argv[3]);
-            return 0;
+        const dev_board::Config config = dev_board::load_config(argv[1]);
+        if (arguments->play) {
+            play_recording(config, *arguments->play);
+        } else {
+            run(config, arguments->live);
         }
-        run(dev_board::load_config(argv[1]), *height_m);
     } catch (const dev_board::ConfigError& error) {
         std::fprintf(stderr, "config error: %s\n", error.what());
         return 1;

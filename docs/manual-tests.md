@@ -23,10 +23,14 @@
   build/pc-debug/fake_server config/dev_board.json fake_server.log
   ```
 
-- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送平地 3 m 的合成深度、30 FPS；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點（其他場景、FPS、時間偏移在 M2 07 加）。第二個參數是平地離地高度（公尺，預設 3，2.3、2.4 用 7.5）。印出連上、斷線、關掉舊連線
+- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送合成深度；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點。印出連上、斷線、關掉舊連線。選項（都可以不給）：
+  - `--scene <名字>`：場景，預設 `flat-3m`。名字寫錯會印可用的名字。`flat-3m`、`flat-7.5m`（平地離地 3 m、7.5 m）；`zone-2x2-invalid`、`zone-row-invalid`、`zone-4-cells-invalid`、`zone-all-invalid`（3 m 平地，Z 內 2×2 格、一整排 4 格延伸到外圈外、4 個分開的格、整片 Z 的深度像素改成 0，2.15～2.18）；`check-8ok-2hole`、`check-7ok-3hole`、`check-4ok-3hole-3slope`（3 m，每 10 幀一個循環：8 幀平地＋2 幀 `hole`、7＋3、4＋3 `hole`＋3 `slope`，2.19～2.21；循環的 10 幀不管確認從哪一幀開始收，各種幀的數量都一樣）
+  - `--fps <1～1000>`：深度的 FPS，預設 30（2.11 用 5）。MAVLink 頻率不變
+  - `--mavlink-offset-ms <毫秒>`：MAVLink 的 `time_boot_ms` 加上這個偏移，可以是負的（2.9 用 2000）。負的偏移在最前面幾秒算出來是負數，那幾秒不送 MAVLink
+  - 執行中按鍵（不用按 Enter，stdin 是終端機時；從管線讀也行）：`d` 停掉／恢復深度，`m` 停掉／恢復 MAVLink，每次印一行。停掉時連線和計時照舊，只是不送；恢復後 sim time、`time_boot_ms` 是現在的時間，所以開發板看到的是一段空白。停掉深度超過 3 秒開發板會因為 `recv` 逾時重連（§4），連線自己恢復
 
   ```bash
-  build/pc-debug/replay config/dev_board.json 7.5
+  build/pc-debug/replay config/dev_board.json --scene flat-7.5m
   ```
 
 - 開發板程式：送到設定檔的 `network.server_host`、`server_port`，綁 `network.command_port` 收 server 的請求，啟動時印出這次的 `session_id`；主動連 `network.depth_host`、`depth_port` 收深度，連不上或斷線時每 1 秒重連，印出連上和斷線的原因；綁 `network.mavlink_port`（預設 14541，14540 是 server 在用）收 MAVLink，只收不送
@@ -59,20 +63,20 @@
 | - | ---- | ------ | ---- |
 | 2.1 | 只開開發板程式 | 假 server 收到的 heartbeat | 1 Hz；`state` = `no_depth`，`timestamp` = `null` |
 | 2.2 | 開回放程式（3 m 平地） | heartbeat、`height` | `state` = `ok`；`height` ≥ 10 Hz、`agl` ≈ 3.0 |
-| 2.3 | 回放 7.5 m，假 server 送「推薦」 | 推薦結果 | 找得到；有 `ack` |
+| 2.3 | 回放 7.5 m（`--scene flat-7.5m`），假 server 送「推薦」 | 推薦結果 | 找得到；有 `ack` |
 | 2.4 | 接著送「換一個」 | 第二個點 | 離第一個點 ≥ 排除半徑 |
-| 2.5 | 回放 3 m，送「確認」 | 確認結果 | 合格（`ok=true`） |
+| 2.5 | 回放 3 m（`--scene flat-3m`，預設），送「確認」 | 確認結果 | 合格（`ok=true`） |
 
 ### 異常（M1 測過規則，這裡走網路複驗）
 
 | # | 步驟 | 通過 |
 | - | ---- | ---- |
-| 2.6 | 只送深度、不送 MAVLink，按「推薦」和「確認」 | 都回 `no_px4` |
-| 2.7 | 回放中途停掉深度，按「推薦」 | 回 `no_depth`，不會用舊資料回 `ok=true` |
-| 2.8 | 回放中途停掉 MAVLink，按「推薦」 | 回 `no_px4`，不會一直等 |
-| 2.9 | MAVLink 的時間故意加 2 秒 | 回 `no_px4` |
+| 2.6 | 只送深度、不送 MAVLink（回放程式開著，按 `m` 停掉 MAVLink，等 2 秒），按「推薦」和「確認」 | 都回 `no_px4` |
+| 2.7 | 回放中途停掉深度（按 `d`，等 1 秒），按「推薦」；再按 `d` 恢復，heartbeat 回到 `ok` | 回 `no_depth`，不會用舊資料回 `ok=true` |
+| 2.8 | 回放中途停掉 MAVLink（按 `m`，等 1.5 秒），按「推薦」；再按 `m` 恢復後再按一次，要找得到 | 回 `no_px4`，不會一直等 |
+| 2.9 | MAVLink 的時間故意加 2 秒（`replay config/dev_board.json --mavlink-offset-ms 2000`） | 回 `no_px4` |
 | 2.10 | 確認收幀途中再送一次（`request_id` 較大） | 只回新的那個 |
-| 2.11 | 深度降到 5 FPS，按「確認」 | 回 `no_depth` |
+| 2.11 | 深度降到 5 FPS（`--fps 5`），按「確認」 | 回 `no_depth` |
 
 ### 異常（這裡第一次測）
 
@@ -100,13 +104,13 @@
 
 | # | 步驟 | 通過 |
 | - | ---- | ---- |
-| 2.15 | Z 內 2×2 格像素改成 0 | `hole` |
-| 2.16 | Z 內一整排 4 格、延伸到外圈外改成 0 | `hole` |
-| 2.17 | Z 內 4 個分開的格改成 0 | `invalid_depth` |
-| 2.18 | 整片 Z 改成 0 | `invalid_depth` |
-| 2.19 | 確認的 10 幀：8 合格＋2 `hole` | `ok=true` |
-| 2.20 | 7 合格＋3 `hole` | `ok=false`、`hole` |
-| 2.21 | 4 合格＋3 `hole`＋3 `slope` | `ok=false`、`hole`（平手） |
+| 2.15 | `--scene zone-2x2-invalid`：Z 內 2×2 格像素改成 0，按「確認」 | `hole` |
+| 2.16 | `--scene zone-row-invalid`：Z 內一整排 4 格、延伸到外圈外改成 0，按「確認」 | `hole` |
+| 2.17 | `--scene zone-4-cells-invalid`：Z 內 4 個分開的格改成 0，按「確認」 | `invalid_depth` |
+| 2.18 | `--scene zone-all-invalid`：整片 Z 改成 0，按「確認」 | `invalid_depth` |
+| 2.19 | `--scene check-8ok-2hole`：確認的 10 幀 8 合格＋2 `hole`，按「確認」 | `ok=true` |
+| 2.20 | `--scene check-7ok-3hole`：7 合格＋3 `hole`，按「確認」 | `ok=false`、`hole` |
+| 2.21 | `--scene check-4ok-3hole-3slope`：4 合格＋3 `hole`＋3 `slope`，按「確認」 | `ok=false`、`hole`（平手） |
 
 ## M3 橋接＋Gazebo（Gazebo 組的電腦）
 

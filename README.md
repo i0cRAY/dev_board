@@ -28,6 +28,12 @@ build/pc-debug/fake_server config/dev_board.json fake_server.log
 build/pc-debug/replay config/dev_board.json
 ```
 
+回放程式的選項：`--scene <名字>` 選場景（預設 `flat-3m`，名字寫錯會印清單）、`--fps <N>`、`--mavlink-offset-ms <毫秒>`；執行中按 `d` 停掉／恢復深度、`m` 停掉／恢復 MAVLink：
+
+```bash
+build/pc-debug/replay config/dev_board.json --scene flat-7.5m --fps 5 --mavlink-offset-ms 2000
+```
+
 ```bash
 build/pc-debug/dev_board config/dev_board.json
 ```

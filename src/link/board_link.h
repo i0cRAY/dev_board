@@ -85,14 +85,23 @@ private:
     struct FeedRequest {
         BoardLink& link;
         std::uint32_t session_id;
-        Now now;
+        Now received_at;  // 收到請求的時間：交給核心用
+        Now sent_at;      // 現在這個事件的時間：結果在這時送出，重送的 300 ms 從這時算
         std::vector<Datagram>& to_server;
         void operator()(const SuggestRequest& request) const;
         void operator()(const CheckRequest& request) const;
     };
 
-    // 排著的請求交給核心，結果接在 to_server 後面。每個事件一開頭呼叫
-    void feed_requests(std::vector<Datagram>& to_server);
+    // §9.1 去重：request_id 要不要交給核心。ack 先回了；回傳 false 的是重複的或比同類指令目前最大的還小的：
+    // 已算完的（快取裡有）重送結果，其他只有 ack。回傳 true 的記成這一類目前最大的 request_id。
+    // newest 是這一類指令目前最大的 request_id（推薦、確認各一個）
+    bool admit(AckType result_type, std::uint32_t request_id, std::optional<std::uint32_t>& newest, Now now,
+               std::vector<Datagram>& to_server);
+    // 收到 server 的任何訊息：session_id 跟上次不同就是 server 重啟了（§9.1），清掉記住的 request_id 和結果快取
+    void note_server_session(std::uint32_t session_id);
+
+    // 排著的請求交給核心，結果接在 to_server 後面。每個事件一開頭呼叫，now 是這個事件的時間
+    void feed_requests(Now now, std::vector<Datagram>& to_server);
 
     // 姿態、位置交給核心（std::visit 用）
     struct FeedCore {
@@ -103,15 +112,36 @@ private:
     };
 
     // 核心這次回的結果裡要送給 server 的，接在 to_server 後面
-    void send_results(const Results& results, std::vector<Datagram>& to_server);
+    void send_results(const Results& results, Now now, std::vector<Datagram>& to_server);
+    // 結果編成 datagram 接在 to_server 後面；請求是 server 目前的 session 的就記進快取（§9.1）
+    void send_result(AckType type, std::uint32_t request_id, std::uint32_t request_session_id,
+                     BoardMessage::Payload result, Now now, std::vector<Datagram>& to_server);
     // 加上外層欄位（seq 遞增）編成 datagram
     Datagram encode(BoardMessage::Payload payload);
+
+    // 已算完、帶 server 目前的 session 的結果：請求重複送達時重送（§9.1 最近 16 筆），
+    // 也用來重送沒收到 ack 的結果（300 ms、最多 3 次）。被擠出快取的結果不再重送
+    struct Cached {
+        AckType type;  // 結果的種類，跟 server 回的 ack 的 ack_type 一樣：drop_suggestion、drop_check
+        std::uint32_t request_id;
+        BoardMessage::Payload result;  // DropSuggestion 或 DropCheck
+        bool acked = false;            // server 回過 ack
+        int resends = 0;               // 沒收到 ack 重送過幾次
+        Now next_resend;               // 最近一次送出之後 300 ms：這之前不重送
+    };
+    // 沒收到 ack、也還沒重送滿 3 次的結果，300 ms 到了就重送，接在 to_server 後面（§9.1）
+    void resend_unacked(Now now, std::vector<Datagram>& to_server);
 
     DecisionCore core_;
     depth::Reader depth_;
     std::uint32_t session_id_;
     std::uint32_t seq_ = 0;  // 下一則訊息的 seq，所有種類共用一個（§9.1 每個發送端各自遞增）
     std::optional<Now> next_heartbeat_;  // 下一則 heartbeat 最早的時間；還沒送過是空的
+    std::optional<std::uint32_t> server_session_;  // server 最近一則訊息的 session_id；還沒收過是空的
+    // 這個 server session 裡，同一類指令（推薦、確認）目前最大的 request_id（§9.1）
+    std::optional<std::uint32_t> newest_suggest_id_;
+    std::optional<std::uint32_t> newest_check_id_;
+    std::deque<Cached> cache_;  // 舊的在前
     std::vector<Queued> requests_;  // 還沒交給核心的請求，舊的在前
     // 結果是哪個請求的，照核心的約定（decision_core.h）推：不能只看 request_id，server 重啟後
     // 新的 session 會用到同樣的 request_id（review A1），同一個請求也可能重複送達（review S1）

@@ -113,7 +113,7 @@ private:
 
     void deliver(const std::vector<link::Datagram>& datagrams, std::int64_t ms) {
         for (const link::Datagram& datagram : datagrams) {
-            link::ServerLink::Received received = server.on_datagram(datagram);
+            link::ServerLink::Received received = server.on_datagram(datagram, Now{});
             REQUIRE(received.message);
             to_server.push_back(*received.message);
             for (const link::Datagram& reply : received.to_board) {
@@ -137,7 +137,7 @@ TEST_CASE("7.5 m 平地按推薦：先回 ack，再回正下方的推薦點，se
     // 北、東不同：x、y 對調時 north_m、east_m 會錯
     pair.hover(hover_at(7.5, 3.0, -2.0), 1, 1000);
 
-    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(), 1030);
+    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(Now{}), 1030);
 
     const std::vector<link::BoardMessage> replies = pair.replies();
     REQUIRE(replies.size() == 2);
@@ -180,7 +180,7 @@ TEST_CASE("請求這次只回 ack，核心在下一個事件才處理：ack 不�
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
 
-    const std::uint32_t request_id = pair.press(pair.server.suggest(), 1030);
+    const std::uint32_t request_id = pair.press(pair.server.suggest(Now{}), 1030);
 
     const std::vector<link::BoardMessage> acked = pair.replies();
     REQUIRE(acked.size() == 1);
@@ -199,7 +199,7 @@ TEST_CASE("請求之後第一個事件是深度幀：結果跟著那一幀送出
     Pair pair;
     const synthetic::Pose pose = hover(7.5);
     pair.hover(pose, 1, 1000);
-    pair.press(pair.server.suggest(), 1030);
+    pair.press(pair.server.suggest(Now{}), 1030);
 
     pair.tcp(depth_frame_bytes(pair.config, 2, 1033, pose), 1040);
 
@@ -210,7 +210,7 @@ TEST_CASE("請求之後第一個事件是 MAVLink：結果跟著那一則送出"
     Pair pair;
     const synthetic::Pose pose = hover(7.5);
     pair.hover(pose, 1, 1000);
-    pair.press(pair.server.suggest(), 1030);
+    pair.press(pair.server.suggest(Now{}), 1030);
 
     pair.mavlink(attitude_bytes(1020, pose), 1040);
 
@@ -220,7 +220,7 @@ TEST_CASE("請求之後第一個事件是 MAVLink：結果跟著那一則送出"
 TEST_CASE("排著的請求用收到時的時間交給核心：下一個事件晚到、資料已經過期，推薦照樣用收到時能用的幀（§8.1）") {
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
-    pair.press(pair.server.suggest(), 1030);
+    pair.press(pair.server.suggest(Now{}), 1030);
 
     // 1600 ms 時 PX4 和深度都超過 timing.data_max_age_ms（500 ms）沒來：這時才交給核心的話是 no_depth
     pair.tick(1600);
@@ -246,7 +246,7 @@ TEST_CASE("推薦找不到：沒有位置欄位，counts 四個原因都列，�
     // 12 m 平地：地面超過 suggest.max_distance_m（8 m），每個位置都是 too_high（§8.6 第 4 項）
     pair.hover(hover(12.0), 1, 1000);
 
-    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(), 1030);
+    const std::uint32_t request_id = pair.press_and_tick(pair.server.suggest(Now{}), 1030);
 
     const link::DropSuggestion suggestion = last_suggestion(pair);
     CHECK(suggestion.request_id == request_id);
@@ -268,7 +268,7 @@ TEST_CASE("推薦找不到、沒有搜尋（傾斜）：counts 四個原因都�
     pose.roll = 0.2;  // 約 11.5°，超過 limits.max_tilt_deg（5°）
     pair.hover(pose, 1, 1000);
 
-    pair.press_and_tick(pair.server.suggest(), 1030);
+    pair.press_and_tick(pair.server.suggest(Now{}), 1030);
 
     const link::DropSuggestion suggestion = last_suggestion(pair);
     CHECK_FALSE(suggestion.ok);
@@ -286,8 +286,8 @@ TEST_CASE("換一個：送 exclude_last，第二個點離第一個點 ≥ 排除
     pose.yaw = kPi / 2;
     pair.hover(pose, 1, 1000);
 
-    pair.press_and_tick(pair.server.suggest(), 1030);
-    const std::uint32_t another = pair.press_and_tick(pair.server.suggest_another(), 1040);
+    pair.press_and_tick(pair.server.suggest(Now{}), 1030);
+    const std::uint32_t another = pair.press_and_tick(pair.server.suggest_another(Now{}), 1040);
 
     const link::ServerMessage& request = pair.to_board.at(pair.to_board.size() - 2);
     REQUIRE(std::holds_alternative<SuggestRequest>(request.payload));
@@ -314,7 +314,7 @@ std::vector<link::DropCheck> check_frames(Pair& pair, const synthetic::Pose& pos
                                           const std::vector<synthetic::Scene>& scenes, float vx_mps = 0,
                                           float vy_mps = 0) {
     pair.hover(pose, 1, 1000, {}, vx_mps, vy_mps);
-    pair.press(pair.server.check(), 1030);
+    pair.press(pair.server.check(Now{}), 1030);
     std::int64_t sim_ms = 1000;
     std::uint32_t frame_id = 1;
     for (const synthetic::Scene& scene : scenes) {
@@ -396,9 +396,9 @@ TEST_CASE("server 的請求和 ack：timestamp 沒有值，seq 和 request_id �
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
 
-    const std::uint32_t first = pair.press_and_tick(pair.server.suggest(), 1030);
-    const std::uint32_t second = pair.press_and_tick(pair.server.check(), 1040);
-    const std::uint32_t third = pair.press_and_tick(pair.server.suggest_another(), 1050);
+    const std::uint32_t first = pair.press_and_tick(pair.server.suggest(Now{}), 1030);
+    const std::uint32_t second = pair.press_and_tick(pair.server.check(Now{}), 1040);
+    const std::uint32_t third = pair.press_and_tick(pair.server.suggest_another(Now{}), 1050);
 
     CHECK(second > first);
     CHECK(third > second);
@@ -444,7 +444,7 @@ TEST_CASE("開發板收到解不出來的請求：不回 ack，也不交給核�
     const Config config = load_config(kConfigPath);
     link::BoardLink board(config, kBoardSession);
     link::ServerLink server(kServerSession);
-    const link::Datagram suggest = server.suggest().datagram;
+    const link::Datagram suggest = server.suggest(Now{}).datagram;
     link::Datagram longer = suggest;
     longer.push_back(0);
     link::Datagram shorter = suggest;
@@ -483,7 +483,7 @@ link::Datagram board_datagram(link::BoardMessage::Payload payload) {
 }
 
 std::optional<link::BoardMessage> server_receives(const link::Datagram& datagram) {
-    return link::ServerLink(kServerSession).on_datagram(datagram).message;
+    return link::ServerLink(kServerSession).on_datagram(datagram, Now{}).message;
 }
 
 }  // namespace
@@ -539,7 +539,7 @@ TEST_CASE("server 收到解不出來的結果：沒有訊息，也不回 ack（C
         CHECK_FALSE(server_receives(with_byte(check, kCheckReasonOffset + 1, 10)));  // 代碼 0～9
     }
     SUBCASE("不回 ack") {
-        CHECK(link::ServerLink(kServerSession).on_datagram(with_byte(check, kCheckReasonOffset + 1, 10)).to_board.empty());
+        CHECK(link::ServerLink(kServerSession).on_datagram(with_byte(check, kCheckReasonOffset + 1, 10), Now{}).to_board.empty());
     }
 }
 
@@ -568,31 +568,29 @@ TEST_CASE("server 收到 ack_type 代碼不認得的 ack：解不出來（C-1）
     CHECK_FALSE(server_receives(with_byte(ack, kEnvelopeBytes, 4)));
 }
 
-TEST_CASE("同一個推薦請求在下一個事件前到兩次：兩次都有結果，程式不會終止（B-3，review S1／SP1）") {
+TEST_CASE("同一個推薦請求在下一個事件前到兩次：只有一個結果，程式不會終止（§9.1 去重，B-3，review S1／SP1，M2 06）") {
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
-    const link::ServerLink::Request request = pair.server.suggest();
+    const link::ServerLink::Request request = pair.server.suggest(Now{});
 
-    // UDP 重複送達：同一個 datagram 到兩次。去重在 M2 06，這裡核心會算兩次（decision_core.h）
+    // UDP 重複送達：同一個 datagram 到兩次。第二次是重複的（M2 06），只回 ack，不再交給核心
     pair.press(request, 1030);
     pair.press(request, 1031);
     pair.tick(1040);
 
     const std::vector<link::DropSuggestion> results = pair.received<link::DropSuggestion>();
-    REQUIRE(results.size() == 2);
-    for (const link::DropSuggestion& result : results) {
-        CHECK(result.request_id == request.request_id);
-        CHECK(result.request_session_id == kServerSession);
-    }
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].request_id == request.request_id);
+    CHECK(results[0].request_session_id == kServerSession);
 }
 
 TEST_CASE("server 重啟後用到同一個 request_id：核心不理新的確認，舊的結果帶舊的 session（§12，review A1）") {
     Pair pair;
     pair.hover(hover(3.0), 1, 1000);
-    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    const std::uint32_t old_id = pair.press(pair.server.check(Now{}), 1030);
     // 收幀途中 server 重啟：新的 session，request_id 從頭開始，剛好跟等待中的一樣
     link::ServerLink restarted(kServerSession + 1);
-    const link::ServerLink::Request again = restarted.check();
+    const link::ServerLink::Request again = restarted.check(Now{});
     REQUIRE(again.request_id == old_id);
     std::int64_t sim_ms = 1000;
     for (std::uint32_t frame_id = 2; frame_id <= 11; ++frame_id) {
@@ -613,17 +611,17 @@ TEST_CASE("server 重啟後用到同一個 request_id：核心不理新的確認
 TEST_CASE("等待中的確認已經該回時收到新的確認：每個結果帶自己的 session（§12，review A1）") {
     Pair pair;
     pair.hover(hover(3.0), 1, 1000);
-    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    const std::uint32_t old_id = pair.press(pair.server.check(Now{}), 1030);
     pair.tick(1040);
     // server 重啟，request_id 剛好跟等待中的一樣。到的時候舊的已經過期（data_max_age_ms 500）：
     // 核心先回舊的，再接受新的（decision_core.h），新的也過期，下一個事件回
     link::ServerLink restarted(kServerSession + 1);
-    const link::ServerLink::Request again = restarted.check();
+    const link::ServerLink::Request again = restarted.check(Now{});
     REQUIRE(again.request_id == old_id);
     pair.press(again, 1700);
     // 又重啟一次：新的那個還在等，這個到的時候它也已經過期，核心先回它，再接受這一個
     link::ServerLink restarted_again(kServerSession + 2);
-    pair.press(restarted_again.check(), 1701);
+    pair.press(restarted_again.check(Now{}), 1701);
     pair.tick(1710);
 
     const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
@@ -636,7 +634,7 @@ TEST_CASE("等待中的確認已經該回時收到新的確認：每個結果帶
 TEST_CASE("沒有等待中的確認時，request_id 跟回過的一樣也是新的請求：結果帶新的 session（§12，review A1）") {
     Pair pair;
     pair.hover(hover(3.0), 1, 1000);
-    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    const std::uint32_t old_id = pair.press(pair.server.check(Now{}), 1030);
     std::int64_t sim_ms = 1000;
     for (std::uint32_t frame_id = 2; frame_id <= 11; ++frame_id) {
         sim_ms += 100;
@@ -645,7 +643,7 @@ TEST_CASE("沒有等待中的確認時，request_id 跟回過的一樣也是新�
     REQUIRE(pair.received<link::DropCheck>().size() == 1);
     // 回過之後 server 重啟，同一個 request_id；資料已經過期，核心馬上回 no_depth
     link::ServerLink restarted(kServerSession + 1);
-    const link::ServerLink::Request again = restarted.check();
+    const link::ServerLink::Request again = restarted.check(Now{});
     REQUIRE(again.request_id == old_id);
     pair.press(again, sim_ms + 700);
     pair.tick(sim_ms + 710);
@@ -658,11 +656,11 @@ TEST_CASE("沒有等待中的確認時，request_id 跟回過的一樣也是新�
 TEST_CASE("等待中的確認被更大的 request_id 取代：結果帶新的 session（§9.1 request_session_id）") {
     Pair pair;
     pair.hover(hover(3.0), 1, 1000);
-    pair.press(pair.server.check(), 1030);
+    pair.press(pair.server.check(Now{}), 1030);
     // 重啟後的 server 先送過一個推薦，確認的 request_id 比等待中的大，取代它
     link::ServerLink restarted(kServerSession + 1);
-    restarted.suggest();
-    pair.press(restarted.check(), 1040);
+    restarted.suggest(Now{});
+    pair.press(restarted.check(Now{}), 1040);
     pair.tick(1700);
 
     const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
@@ -674,7 +672,7 @@ TEST_CASE("等待中的確認被更大的 request_id 取代：結果帶新的 se
 TEST_CASE("等待中的確認在新的請求交給核心的同一刻收滿：先回它，新的確認照樣收，不會只回 ack（§9.1，review R2-A1）") {
     Pair pair;
     pair.hover(hover(3.0), 1, 1000);
-    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    const std::uint32_t old_id = pair.press(pair.server.check(Now{}), 1030);
     std::int64_t sim_ms = 1000;
     for (std::uint32_t frame_id = 2; frame_id <= 10; ++frame_id) {
         sim_ms += 100;
@@ -689,7 +687,7 @@ TEST_CASE("等待中的確認在新的請求交給核心的同一刻收滿：先
     // server 重啟，同一個 request_id，到的時候第 11 幀的等待已經到期：舊的確認收滿 10 幀先回，
     // 新的不是重送（等待中的已經回了），要照樣收幀、回結果
     link::ServerLink restarted(kServerSession + 1);
-    const link::ServerLink::Request again = restarted.check();
+    const link::ServerLink::Request again = restarted.check(Now{});
     REQUIRE(again.request_id == old_id);
     pair.press(again, 2105);
     pair.tick(2106);
@@ -710,11 +708,11 @@ TEST_CASE("等待中的確認在新的請求交給核心的同一刻收滿：先
 TEST_CASE("server 重啟後推薦的 request_id 比較小：結果帶新的 session（§9.1 request_session_id、§12，review R2-S1）") {
     Pair pair;
     pair.hover(hover(7.5), 1, 1000);
-    pair.press_and_tick(pair.server.suggest(), 1030);
-    pair.press_and_tick(pair.server.suggest(), 1060);
+    pair.press_and_tick(pair.server.suggest(Now{}), 1030);
+    pair.press_and_tick(pair.server.suggest(Now{}), 1060);
     // 重啟後的 server 從 0 開始：新的推薦一定取代舊的、重送的也重算（decision_core.h），不看 request_id 大小
     link::ServerLink restarted(kServerSession + 1);
-    const link::ServerLink::Request again = restarted.suggest();
+    const link::ServerLink::Request again = restarted.suggest(Now{});
     REQUIRE(again.request_id == 0);
     pair.press_and_tick(again, 1090);
 

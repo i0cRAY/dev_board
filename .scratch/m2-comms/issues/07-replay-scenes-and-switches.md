@@ -1,15 +1,16 @@
 # 07: 回放程式的場景和開關
 
 Status: ready-for-agent
+Closed: 2026-12-09
 Blocked by: 05
 
 **What to build:** 回放程式能選 manual-tests 用到的每個場景，啟動時指定 FPS 和 MAVLink 時間偏移，執行中按鍵停掉、恢復深度或 MAVLink，讓 M1 測過的異常和回放場景能走網路複驗（manual-tests 2.6～2.11、2.15～2.21）。
 
-- [ ] 具名場景：平地 3 m、7.5 m；Z 內 2×2 格、一整排延伸到外圈外、4 個分開的格、整片 Z 改成 0；確認用的 10 幀序列 8 合格＋2 `hole`、7＋3 `hole`、4＋3 `hole`＋3 `slope`
-- [ ] 命令列：FPS、MAVLink 時間偏移（例：＋2 秒）
-- [ ] 執行中按鍵：停掉／恢復深度、停掉／恢復 MAVLink
-- [ ] 手動：manual-tests 2.6～2.11、2.15～2.21 通過，記在紀錄表；manual-tests 補上實際指令
-- [ ] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
+- [x] 具名場景：平地 3 m、7.5 m；Z 內 2×2 格、一整排延伸到外圈外、4 個分開的格、整片 Z 改成 0；確認用的 10 幀序列 8 合格＋2 `hole`、7＋3 `hole`、4＋3 `hole`＋3 `slope`
+- [x] 命令列：FPS、MAVLink 時間偏移（例：＋2 秒）
+- [x] 執行中按鍵：停掉／恢復深度、停掉／恢復 MAVLink
+- [x] 手動：manual-tests 2.6～2.11、2.15～2.21 通過，記在紀錄表；manual-tests 補上實際指令
+- [x] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
 
 ## Comments
 
@@ -38,3 +39,4 @@ Blocked by: 05
 - `src/program/stop_signal.h` 沒接 SIGQUIT、SIGHUP：接受，不另開 ticket。
 - 最後的修正（3e2de42）再跑一次獨立 QA。
 
+2026-12-09：Merged in https://github.com/i0cRAY/dev_board/pull/23（squash，`300cccc`）。PR 的 pc-debug、pc-release 都過；h1v1＋qemu 是本機跑的（CI 沒有工具鏈）。

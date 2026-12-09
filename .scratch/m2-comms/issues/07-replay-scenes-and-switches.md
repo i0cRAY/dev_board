@@ -30,3 +30,11 @@ Blocked by: 05
   - **P3（不在這次 diff）** `src/program/stop_signal.h` 只接 SIGINT、SIGTERM，Ctrl-\（SIGQUIT）或關終端機（SIGHUP）時回放程式不執行 `~KeyInput`，終端機留在逐字元模式；`dev_board`、`fake_server` 也共用這個檔。
 - 驗證：pc-debug（ASan＋UBSan）、pc-release ctest 全過；h1v1 交叉編譯＋qemu 跑 `dev_board_tests` 全過（337 個測試案例）。manual-tests 2.6～2.11、2.15～2.21、2.27～2.32 通過，記在紀錄表。
 - 變異測試：`scenes.cpp` 10 個變異，7 個一開始就紅；剩下 3 個（`zone-4-cells` 其中一格移位、整片 Z 少一條、`pixels_over` 少一列）在加了逐像素的測試後全部變紅。
+
+2026-12-09（使用者決定，code review 剩下的 P3）：全部 O1（接受、不改）。
+- S-5 測試挑幀的算式跟回放程式寫了兩份：接受（回放迴圈依 spec 只手動驗）。
+- A-3 `kill -9`／ASan abort 時終端機留在逐字元模式：接受（shell 下一個提示會還原）。
+- P-5 沒要求但加的（`--fps` 上限 1000、偏移 ±1e9、負偏移、`--play` 不能跟其他選項並用）：接受。
+- `src/program/stop_signal.h` 沒接 SIGQUIT、SIGHUP：接受，不另開 ticket。
+- 最後的修正（3e2de42）再跑一次獨立 QA。
+

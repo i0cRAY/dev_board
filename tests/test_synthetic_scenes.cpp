@@ -98,6 +98,7 @@ TEST_CASE("scenes: pixels set to 0 inside Z") {
         scene_name = "zone-2x2-invalid";
         expected = "hole";
     }
+    // manual-tests 2.16：Z 內一整排 4 格（y = −0.5～0.5），一直延伸到外圈外（y > 1.25）
     SUBCASE("a row of 4 cells running out of the ring") {
         scene_name = "zone-row-invalid";
         expected = "hole";
@@ -207,7 +208,7 @@ void check_zeroed_pixels(const Config& config, const std::string& name, const st
 TEST_CASE("scenes: the pixels set to 0 are where manual-tests says") {
     const Config config = load_config(kConfigPath);
     check_zeroed_pixels(config, "zone-2x2-invalid", {{0.0, 0.5, 0.0, 0.5}});
-    check_zeroed_pixels(config, "zone-row-invalid", {{0.0, 0.25, 0.0, 1.5}});
+    check_zeroed_pixels(config, "zone-row-invalid", {{0.0, 0.25, -0.5, 1.5}});
     check_zeroed_pixels(config, "zone-4-cells-invalid",
                         {{-0.5, -0.25, -0.5, -0.25}, {-0.5, -0.25, 0.25, 0.5}, {0.25, 0.5, -0.5, -0.25}, {0.25, 0.5, 0.25, 0.5}});
     check_zeroed_pixels(config, "zone-all-invalid", {{-0.5, 0.5, -0.5, 0.5}});

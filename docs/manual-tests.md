@@ -24,7 +24,7 @@
   ```
 
 - 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送合成深度；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點。印出連上、斷線、關掉舊連線。選項（都可以不給）：
-  - `--scene <名字>`：場景，預設 `flat-3m`。名字寫錯會印可用的名字。`flat-3m`、`flat-7.5m`（平地離地 3 m、7.5 m）；`zone-2x2-invalid`、`zone-row-invalid`、`zone-4-cells-invalid`、`zone-all-invalid`（3 m 平地，Z 內 2×2 格、一整排 4 格延伸到外圈外、4 個分開的格、整片 Z 的深度像素改成 0，2.15～2.18）；`check-8ok-2hole`、`check-7ok-3hole`、`check-4ok-3hole-3slope`（3 m，每 10 幀一個循環：8 幀平地＋2 幀 `hole`、7＋3、4＋3 `hole`＋3 `slope`，2.19～2.21；循環的 10 幀不管確認從哪一幀開始收，各種幀的數量都一樣）
+  - `--scene <名字>`：場景，預設 `flat-3m`。名字寫錯會印可用的名字。`flat-3m`、`flat-7.5m`（平地離地 3 m、7.5 m）；`zone-2x2-invalid`、`zone-row-invalid`、`zone-4-cells-invalid`、`zone-all-invalid`（3 m 平地，Z 內 2×2 格、一整排 4 格延伸到外圈外、4 個分開的格、整片 Z 的深度像素改成 0，2.15～2.18）；`check-8ok-2hole`、`check-7ok-3hole`、`check-4ok-3hole-3slope`（3 m，每 10 幀一個循環：8 幀平地＋2 幀 `hole`、7＋3、4＋3 `hole`＋3 `slope`，2.19～2.21；循環的 10 幀不管確認從哪一幀開始收，各種幀的數量都一樣。前提是開發板收到連續的 10 幀：FPS 開很高或板子太慢而丟幀時數量會變，用預設的 30 FPS）
   - `--fps <1～1000>`：深度的 FPS，預設 30（2.11 用 5）。MAVLink 頻率不變
   - `--mavlink-offset-ms <毫秒>`：MAVLink 的 `time_boot_ms` 加上這個偏移，可以是負的（2.9 用 2000）。負的偏移在最前面幾秒算出來是負數，那幾秒不送 MAVLink
   - 執行中按鍵（不用按 Enter，stdin 是終端機時；從管線讀也行）：`d` 停掉／恢復深度，`m` 停掉／恢復 MAVLink，每次印一行。停掉時連線和計時照舊，只是不送；恢復後 sim time、`time_boot_ms` 是現在的時間，所以開發板看到的是一段空白。停掉深度超過 3 秒開發板會因為 `recv` 逾時重連（§4），連線自己恢復

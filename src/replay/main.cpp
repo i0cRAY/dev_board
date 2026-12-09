@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -288,7 +289,15 @@ public:
     KeyInput() : on_terminal_(isatty(STDIN_FILENO) != 0) {}
     ~KeyInput() {
         if (restore_) {
+            // 前景啟動、Ctrl-Z、bg 之後收到結束訊號時，這時在背景：tcsetattr 會收到 SIGTTOU 被停住，程式結束不了。
+            // 暫時忽略 SIGTTOU 才還原得了終端機
+            struct sigaction ignore {};
+            ignore.sa_handler = SIG_IGN;
+            sigemptyset(&ignore.sa_mask);
+            struct sigaction previous {};
+            sigaction(SIGTTOU, &ignore, &previous);
             tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+            sigaction(SIGTTOU, &previous, nullptr);
         }
     }
     KeyInput(const KeyInput&) = delete;
@@ -569,6 +578,9 @@ std::optional<Arguments> parse_arguments(int argc, char** argv) {
     bool live_option_given = false;
     for (int i = 2; i < argc; i += 2) {
         const std::string option = argv[i];
+        if (option.rfind("--", 0) != 0) {
+            return reject(option, "unknown option");  // 例如 M2 05 的位置參數（平地高度），已經換成 --scene
+        }
         if (i + 1 >= argc) {
             return reject(option, "needs a value");
         }

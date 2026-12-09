@@ -12,6 +12,7 @@
 #include "link/depth_reader.h"
 #include "link/depth_tcp.h"
 #include "link/messages.h"
+#include "link/recording.h"
 
 namespace dev_board::link {
 
@@ -55,6 +56,11 @@ public:
     // 深度的 TCP 連線斷了、重連成功：丟掉切到一半的幀，從下一個表頭開始切
     void on_tcp_disconnected(Now now);
     void on_tcp_connected(Now now);
+
+    // 錄檔（M2 spec Q3、Q10）：之後交給這個 link 的每個輸入（on_* 的參數和 now）在處理之前先寫進 writer，
+    // 寫不進去丟 RecordingError。writer 的 session_id 要跟建立時給的一樣，離線回放才重現得出同樣的 datagram。
+    // 在第一個輸入之前呼叫，writer 要比這個 link 活得久
+    void record_to(RecordingWriter& writer);
 
 private:
     // 交給核心的請求：結果要帶它的 session_id（§9.1 request_session_id）
@@ -132,6 +138,10 @@ private:
     // 沒收到 ack、也還沒重送滿 3 次的結果，300 ms 到了就重送，接在 to_server 後面（§9.1）
     void resend_unacked(Now now, std::vector<Datagram>& to_server);
 
+    // 錄檔打開時，輸入先寫進去再處理
+    void record(InputKind kind, Now now, const std::uint8_t* data = nullptr, std::size_t size = 0);
+
+    RecordingWriter* recorder_ = nullptr;  // 沒有打開錄檔是空的
     DecisionCore core_;
     depth::Reader depth_;
     std::uint32_t session_id_;

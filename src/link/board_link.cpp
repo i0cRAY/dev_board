@@ -29,6 +29,7 @@ BoardLink::BoardLink(const Config& config, std::uint32_t session_id)
     : core_(config), depth_(config.camera.depth), session_id_(session_id) {}
 
 TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now) {
+    record(InputKind::tcp_bytes, now, data, size);
     const depth::Reader::Read read = depth_.feed(data, size);
     TcpOutcome outcome{read.corrupt, read.frames, {}};
     feed_requests(now, outcome.to_server);
@@ -43,6 +44,7 @@ TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, N
 }
 
 std::vector<Datagram> BoardLink::on_mavlink(const std::uint8_t* data, std::size_t size, Now now) {
+    record(InputKind::mavlink, now, data, size);
     std::vector<Datagram> to_server;
     feed_requests(now, to_server);
     for (const px4::Sample& sample : px4::parse(data, size)) {
@@ -63,6 +65,7 @@ Results BoardLink::FeedCore::operator()(const Position& position) const {
 }
 
 std::vector<Datagram> BoardLink::on_server_datagram(const std::uint8_t* data, std::size_t size, Now now) {
+    record(InputKind::server_datagram, now, data, size);
     std::vector<Datagram> to_server;
     const std::optional<ServerMessage> message = wire::decode_server_message(Datagram(data, data + size));
     if (message) {
@@ -164,9 +167,23 @@ void BoardLink::resend_unacked(Now now, std::vector<Datagram>& to_server) {
     }
 }
 
-void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }
+void BoardLink::record_to(RecordingWriter& writer) { recorder_ = &writer; }
 
-void BoardLink::on_tcp_connected(Now) { depth_.reset(); }
+void BoardLink::record(InputKind kind, Now now, const std::uint8_t* data, std::size_t size) {
+    if (recorder_) {
+        recorder_->write(kind, now, data, size);
+    }
+}
+
+void BoardLink::on_tcp_disconnected(Now now) {
+    record(InputKind::tcp_disconnected, now);
+    depth_.reset();
+}
+
+void BoardLink::on_tcp_connected(Now now) {
+    record(InputKind::tcp_connected, now);
+    depth_.reset();
+}
 
 // M2 spec「height」：核心回一個高度就送一個，不另外限速
 void BoardLink::send_results(const Results& results, Now now, std::vector<Datagram>& to_server) {
@@ -208,6 +225,7 @@ Datagram BoardLink::encode(BoardMessage::Payload payload) {
 }
 
 std::vector<Datagram> BoardLink::on_tick(Now now) {
+    record(InputKind::tick, now);
     std::vector<Datagram> to_server;
     feed_requests(now, to_server);
     const Results results = core_.on_tick(now);

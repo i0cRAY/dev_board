@@ -35,7 +35,7 @@
   build/pc-debug/dev_board config/dev_board.json
   ```
 
-- 錄檔和回放（M2 08）：開發板程式加 `--record <檔案>`，把交給開發板端 `link` 的每個輸入（TCP 收到的位元組、MAVLink、server 的 datagram、時間前進、斷線和重連）連同本機時間寫進檔案（二進位，一秒約 1 MB，格式見 `src/link/recording.h`）。檔頭記這次的 `session_id`；回放要用錄的時候同一份設定檔
+- 錄檔和回放（M2 08）：開發板程式加 `--record <檔案>`，把交給開發板端 `link` 的每個輸入（TCP 收到的位元組、MAVLink、server 的 datagram、時間前進、斷線和重連）連同本機時間寫進檔案（二進位，一秒約 1 MB，格式見 `src/link/recording.h`）。檔頭記這次的 `session_id` 和設定檔 `camera.depth` 的寬高；回放要用錄的時候同一份設定檔（寬高不同會報錯，門檻不同檢查不到）。檔案已經存在時拒絕錄（不會蓋掉），要重錄先自己刪掉
 
   ```bash
   build/pc-debug/dev_board config/dev_board.json --record rec.bin
@@ -90,9 +90,11 @@
 
 | # | 步驟 | 通過 |
 | - | ---- | ---- |
-| 2.22 | 開發板程式加 `--record rec.bin`，回放 3 m 平地，假 server 按「推薦」、「確認」各一次，Ctrl-C 結束三支程式。再 `--replay-offline rec.bin` 兩次，輸出各存成檔案 | 兩次輸出完全一樣；跟假 server 的 log 檔逐行相同（`diff` 沒有差別） |
+| 2.22 | 開發板程式加 `--record rec.bin`（`rec.bin` 已經有的話先刪掉），回放 3 m 平地，假 server 按「推薦」、「確認」各一次，Ctrl-C 結束三支程式。再 `--replay-offline rec.bin` 兩次，輸出各存成檔案 | 兩次輸出完全一樣；跟假 server 的 log 檔逐行相同（`diff` 沒有差別） |
 | 2.23 | 開新的假 server、開發板程式（不加 `--record`），回放程式 `--play rec.bin` | 播完印 `recording finished`；假 server 的 `height` 的 `agl` 都是 3.000，heartbeat `state=ok`、`fps` 約 30 |
 | 2.24 | 錄檔用 `head -c` 剪掉尾巴，離線回放和 `--play` | 都印「最後一個輸入不完整」的警告，前面的照回放；不是錄檔的檔案（例如假 server 的 log）回報 `not a recording`、結束碼 1 |
+| 2.25 | `--record` 指到已經存在的檔案；離線回放和 `--play` 用 `camera.depth` 尺寸不同的設定檔（複製一份改寬高） | 前者印 `refusing to overwrite`、結束碼 1、原檔不變；後者印 `recording was made with camera.depth 160x120, the config has …`、結束碼 1 |
+| 2.26 | `--play` 播一份錄到錯亂表頭的錄檔（用 M2 03 的亂碼來源錄的，或手寫一個） | `--play` 印 `corrupt frame header … skipping until the recorded reconnect`，不把錯亂的位元組送上網（要看開發板怎麼處理錯亂表頭用離線回放） |
 
 ### 回放場景（複驗）
 

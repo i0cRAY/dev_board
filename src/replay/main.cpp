@@ -396,6 +396,7 @@ void play_recording(const dev_board::Config& config, const std::string& path) {
         throw std::runtime_error("cannot read " + path);
     }
     dev_board::link::RecordingReader reader(file);
+    reader.require_depth_size(config.camera.depth.width, config.camera.depth.height);
     FrameServer server(config.network.depth_port);
     MavlinkSender mavlink(config.network);
     FrameCutter cutter(config.camera.depth);

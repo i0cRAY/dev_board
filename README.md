@@ -32,7 +32,7 @@ build/pc-debug/replay config/dev_board.json
 build/pc-debug/dev_board config/dev_board.json
 ```
 
-錄檔和離線回放（PC 上；H1V1 的 rootfs 是 ramdisk，不要錄）：
+錄檔和離線回放（PC 上；H1V1 的 rootfs 是 ramdisk，不要在板子上加 `--record`；`--record` 不會蓋掉已經存在的檔案）：
 
 ```bash
 build/pc-debug/dev_board config/dev_board.json --record rec.bin

@@ -15,9 +15,9 @@ namespace {
 
 constexpr std::array<char, 4> kMagic = {'D', 'B', 'R', 'C'};
 // 檔案格式的版本，格式改了要加 1（recording.h）
-constexpr std::uint16_t kFormatVersion = 1;
-// 檔頭：magic、版本 u16、session_id u32
-constexpr std::size_t kHeaderBytes = 4 + 2 + 4;
+constexpr std::uint16_t kFormatVersion = 2;
+// 檔頭：magic、版本 u16、session_id u32、camera.depth 的寬 u16、高 u16
+constexpr std::size_t kHeaderBytes = 4 + 2 + 4 + 2 + 2;
 // 每個輸入的固定部分：種類 u8、現在 i64、資料長度 u32
 constexpr std::size_t kInputHeaderBytes = 1 + 8 + 4;
 
@@ -52,10 +52,13 @@ bool read_exact(std::istream& in, std::uint8_t* out, std::size_t size) {
 
 }  // namespace
 
-RecordingWriter::RecordingWriter(std::ostream& out, std::uint32_t session_id) : out_(out) {
+RecordingWriter::RecordingWriter(std::ostream& out, std::uint32_t session_id, int depth_width, int depth_height)
+    : out_(out) {
     std::vector<std::uint8_t> header(kMagic.begin(), kMagic.end());
     little_endian::put(header, kFormatVersion, 2);
     little_endian::put(header, session_id, 4);
+    little_endian::put(header, static_cast<std::uint64_t>(depth_width), 2);
+    little_endian::put(header, static_cast<std::uint64_t>(depth_height), 2);
     out_.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
     if (!out_) {
         throw RecordingError("cannot write the recording header");
@@ -91,6 +94,16 @@ RecordingReader::RecordingReader(std::istream& in) : in_(in) {
                              std::to_string(kFormatVersion));
     }
     session_id_ = static_cast<std::uint32_t>(little_endian::get(header.data() + 6, 4));
+    depth_width_ = static_cast<int>(little_endian::get(header.data() + 10, 2));
+    depth_height_ = static_cast<int>(little_endian::get(header.data() + 12, 2));
+}
+
+void RecordingReader::require_depth_size(int width, int height) const {
+    if (width != depth_width_ || height != depth_height_) {
+        throw RecordingError("recording was made with camera.depth " + std::to_string(depth_width_) + "x" +
+                             std::to_string(depth_height_) + ", the config has " + std::to_string(width) + "x" +
+                             std::to_string(height) + ": use the config file the recording was made with");
+    }
 }
 
 std::optional<RecordedInput> RecordingReader::next() {

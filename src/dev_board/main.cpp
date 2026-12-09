@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -79,12 +80,17 @@ private:
 // 錄檔打開時：交給 link 的每個輸入都寫進檔案（M2 spec Q3）。先開 socket 再開檔，綁不到 port 時不會清掉舊的錄檔
 class Recorder {
 public:
-    Recorder(const std::string& path, std::uint32_t session_id) : file_(open(path)), writer_(file_, session_id) {}
+    Recorder(const std::string& path, std::uint32_t session_id, const dev_board::Intrinsics& depth)
+        : file_(open(path)), writer_(file_, session_id, depth.width, depth.height) {}
     dev_board::link::RecordingWriter& writer() { return writer_; }
 
 private:
-    // 開不了要在寫檔頭之前報，訊息才有檔名
+    // 開不了要在寫檔頭之前報，訊息才有檔名。已經有這個檔就不開（M2 08 review A1 使用者決定）：
+    // 錄檔是追問題的唯一證據，不能重打一次指令就蓋掉
     static std::ofstream open(const std::string& path) {
+        if (std::filesystem::is_regular_file(path)) {
+            throw std::runtime_error("refusing to overwrite " + path + " (delete it first to record again)");
+        }
         std::ofstream file(path, std::ios::binary);
         if (!file) {
             throw std::runtime_error("cannot write " + path);
@@ -107,7 +113,7 @@ void run(const dev_board::Config& config, const std::optional<std::string>& reco
     dev_board::link::BoardLink board(config, session_id);
     std::optional<Recorder> recorder;
     if (record_path) {
-        recorder.emplace(*record_path, session_id);
+        recorder.emplace(*record_path, session_id, config.camera.depth);
         board.record_to(recorder->writer());
         std::printf("recording to %s\n", record_path->c_str());
     }

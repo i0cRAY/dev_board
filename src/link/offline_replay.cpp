@@ -31,6 +31,7 @@ std::vector<Datagram> feed(BoardLink& board, const RecordedInput& input) {
 
 OfflineReplay replay_offline(std::istream& recording, const Config& config) {
     RecordingReader reader(recording);
+    reader.require_depth_size(config.camera.depth.width, config.camera.depth.height);
     BoardLink board(config, reader.session_id());
     OfflineReplay replay;
     while (const std::optional<RecordedInput> input = reader.next()) {

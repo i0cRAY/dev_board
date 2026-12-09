@@ -24,6 +24,9 @@ using namespace test_support;
 namespace {
 
 constexpr const char* kConfigPath = "config/dev_board.json";
+// config/dev_board.json 的 camera.depth（檔頭記它，離線回放用不同尺寸的設定檔要報錯）
+constexpr int kDepthWidth = 160;
+constexpr int kDepthHeight = 120;
 constexpr std::uint32_t kBoardSession = 0x12345678;
 constexpr std::uint32_t kServerSession = 0x9abcdef0;
 
@@ -38,7 +41,7 @@ void write(link::RecordingWriter& writer, link::InputKind kind, std::int64_t ms,
 TEST_CASE("每種輸入寫進去再讀出來：種類、現在、位元組、順序都一樣，session_id 在檔頭") {
     std::stringstream file;
     {
-        link::RecordingWriter writer(file, 0xCAFEF00D);
+        link::RecordingWriter writer(file, 0xCAFEF00D, kDepthWidth, kDepthHeight);
         write(writer, link::InputKind::tcp_connected, 0);
         write(writer, link::InputKind::tcp_bytes, 5, {1, 2, 3});
         write(writer, link::InputKind::mavlink, 7, {0xFD, 0x00});
@@ -68,54 +71,56 @@ TEST_CASE("每種輸入寫進去再讀出來：種類、現在、位元組、順
     CHECK_FALSE(reader.truncated());
 }
 
-TEST_CASE("檔案格式固定：手寫的位元組讀得出來（版本 1，little-endian）") {
-    // "DBRC"、版本 1、session_id 0x01020304；一個 mavlink：代碼 2、現在 0x0102030405060708 ns、長度 2、FD 00
-    const std::string text("DBRC\x01\x00\x04\x03\x02\x01"
+TEST_CASE("檔案格式固定：手寫的位元組讀得出來（版本 2，little-endian，檔頭記 camera.depth 的寬高）") {
+    // "DBRC"、版本 2、session_id 0x01020304、camera.depth 160×120（0x00A0、0x0078）；一個 mavlink：代碼 2、現在 0x0102030405060708 ns、長度 2、FD 00
+    const std::string text("DBRC\x02\x00\x04\x03\x02\x01\xA0\x00\x78\x00"
                            "\x02\x08\x07\x06\x05\x04\x03\x02\x01\x02\x00\x00\x00\xFD\x00",
-                           10 + 15);
+                           14 + 15);
     std::istringstream file(text);
 
     link::RecordingReader reader(file);
     const std::optional<link::RecordedInput> input = reader.next();
 
     CHECK(reader.session_id() == 0x01020304);
+    CHECK(reader.depth_width() == 160);
+    CHECK(reader.depth_height() == 120);
     REQUIRE(input);
     CHECK(input->kind == link::InputKind::mavlink);
     CHECK(input->now == Now{} + std::chrono::nanoseconds(0x0102030405060708));
     CHECK(input->bytes == Bytes{0xFD, 0x00});
 }
 
-TEST_CASE("寫出的位元組跟格式一樣：檔頭 10 bytes、種類代碼 tcp_bytes 1、tick 4") {
+TEST_CASE("寫出的位元組跟格式一樣：檔頭 14 bytes、種類代碼 tcp_bytes 1、tick 4") {
     std::ostringstream file;
-    link::RecordingWriter writer(file, 0x01020304);
+    link::RecordingWriter writer(file, 0x01020304, kDepthWidth, kDepthHeight);
     const Bytes payload = {0xAB};
     writer.write(link::InputKind::tcp_bytes, Now{} + std::chrono::nanoseconds(2), payload.data(), payload.size());
     writer.write(link::InputKind::tick, Now{} + std::chrono::nanoseconds(3), nullptr, 0);
 
-    const std::string expected("DBRC\x01\x00\x04\x03\x02\x01"
+    const std::string expected("DBRC\x02\x00\x04\x03\x02\x01\xA0\x00\x78\x00"
                                "\x01\x02\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\xAB"
                                "\x04\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-                               10 + 14 + 13);
+                               14 + 14 + 13);
     CHECK(file.str() == expected);
 }
 
 TEST_CASE("不是錄檔、檔頭不完整、版本不認得都丟 RecordingError，訊息說明哪裡不對") {
-    std::istringstream not_recording(std::string("hello, world"));
+    std::istringstream not_recording(std::string("hello, world, not a recording"));
     CHECK_THROWS_AS(link::RecordingReader{not_recording}, link::RecordingError);
 
     // 版本欄位剛好是 1 的別種檔案，也要靠 magic 擋下來
-    std::istringstream wrong_magic(std::string("NOPE\x01\x00\x00\x00\x00\x00", 10));
+    std::istringstream wrong_magic(std::string("NOPE\x02\x00\x00\x00\x00\x00\xA0\x00\x78\x00", 14));
     CHECK_THROWS_WITH_AS(link::RecordingReader{wrong_magic}, doctest::Contains("not a recording"), link::RecordingError);
 
     std::istringstream short_header(std::string("DBRC\x01\x00", 6));
     CHECK_THROWS_AS(link::RecordingReader{short_header}, link::RecordingError);
 
-    std::istringstream future(std::string("DBRC\x02\x00\x00\x00\x00\x00", 10));
-    CHECK_THROWS_WITH_AS(link::RecordingReader{future}, doctest::Contains("version 2"), link::RecordingError);
+    std::istringstream future(std::string("DBRC\x03\x00\x00\x00\x00\x00\xA0\x00\x78\x00", 14));
+    CHECK_THROWS_WITH_AS(link::RecordingReader{future}, doctest::Contains("version 3"), link::RecordingError);
 }
 
 TEST_CASE("不認得的種類、離譜的長度丟 RecordingError，不是當成讀完了") {
-    const std::string header("DBRC\x01\x00\x00\x00\x00\x00", 10);
+    const std::string header("DBRC\x02\x00\x00\x00\x00\x00\xA0\x00\x78\x00", 14);
 
     std::istringstream unknown_kind(header + std::string("\x63\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 13));
     link::RecordingReader kind_reader(unknown_kind);
@@ -130,14 +135,14 @@ TEST_CASE("不認得的種類、離譜的長度丟 RecordingError，不是當成
 TEST_CASE("最後一個輸入寫到一半（程式被殺掉）：前面的照讀，truncated() 為 true") {
     std::stringstream file;
     {
-        link::RecordingWriter writer(file, 1);
+        link::RecordingWriter writer(file, 1, kDepthWidth, kDepthHeight);
         write(writer, link::InputKind::tcp_bytes, 1, {1, 2, 3, 4});
         write(writer, link::InputKind::tick, 2);
     }
     const std::string whole = file.str();
 
     // 剪在最後一個輸入的固定部分中間、和第一個輸入的資料中間
-    for (const std::size_t cut : {whole.size() - 5, std::size_t{10 + 13 + 2}}) {
+    for (const std::size_t cut : {whole.size() - 5, std::size_t{14 + 13 + 2}}) {
         CAPTURE(cut);
         std::istringstream cut_file(whole.substr(0, cut));
         link::RecordingReader reader(cut_file);
@@ -152,7 +157,7 @@ TEST_CASE("最後一個輸入寫到一半（程式被殺掉）：前面的照讀
 
 TEST_CASE("錄檔寫不進去（磁碟滿了）丟 RecordingError，不默默少寫") {
     std::ostringstream file;
-    link::RecordingWriter writer(file, 1);
+    link::RecordingWriter writer(file, 1, kDepthWidth, kDepthHeight);
     file.setstate(std::ios::badbit);
 
     CHECK_THROWS_AS(writer.write(link::InputKind::tick, at(0), nullptr, 0), link::RecordingError);
@@ -162,14 +167,14 @@ TEST_CASE("開檔失敗的 stream 在建立寫入器時就丟 RecordingError") {
     std::ostringstream file;
     file.setstate(std::ios::badbit);
 
-    CHECK_THROWS_AS(link::RecordingWriter(file, 1), link::RecordingError);
+    CHECK_THROWS_AS(link::RecordingWriter(file, 1, kDepthWidth, kDepthHeight), link::RecordingError);
 }
 
 namespace {
 
 // 開著錄檔的開發板端 link：錄的 session_id 跟 link 的一樣
 struct RecordingBoard {
-    explicit RecordingBoard(const Config& config) : writer(file, kBoardSession), board(config, kBoardSession) {
+    explicit RecordingBoard(const Config& config) : writer(file, kBoardSession, config.camera.depth.width, config.camera.depth.height), board(config, kBoardSession) {
         board.record_to(writer);
     }
 
@@ -329,7 +334,7 @@ protected:
 TEST_CASE("時間前進寫完就 flush，其他輸入不逐筆 flush（被殺掉時最多少一個時間前進之後的幾筆）") {
     CountingBuffer buffer;
     std::ostream file(&buffer);
-    link::RecordingWriter writer(file, 1);
+    link::RecordingWriter writer(file, 1, kDepthWidth, kDepthHeight);
     const Bytes payload = {1};
 
     writer.write(link::InputKind::tcp_bytes, at(0), payload.data(), payload.size());
@@ -366,4 +371,37 @@ TEST_CASE("切到一半的幀遇到斷線、或遇到重連：丟掉半幀，離
         CHECK(std::get<link::Heartbeat>(decode(beats[0])->payload).fps == 1);
         CHECK(heartbeats(replayed) == beats);
     }
+}
+
+TEST_CASE("設定檔的 camera.depth 尺寸跟錄的時候不同：離線回放丟 RecordingError，訊息有兩邊的尺寸") {
+    const Session session = record_session();
+    Config other = load_config(kConfigPath);
+    other.camera.depth.width = 80;
+    other.camera.depth.height = 60;
+    std::istringstream in(session.file);
+
+    CHECK_THROWS_WITH_AS(link::replay_offline(in, other), doctest::Contains("160x120"), link::RecordingError);
+    std::istringstream again(session.file);
+    CHECK_THROWS_WITH_AS(link::replay_offline(again, other), doctest::Contains("80x60"), link::RecordingError);
+}
+
+TEST_CASE("只有寬或只有高不同也要報錯（尺寸比的是兩個數字）") {
+    const Session session = record_session();
+    for (const bool width : {true, false}) {
+        CAPTURE(width);
+        Config other = load_config(kConfigPath);
+        (width ? other.camera.depth.width : other.camera.depth.height) += 1;
+        std::istringstream in(session.file);
+
+        CHECK_THROWS_AS(link::replay_offline(in, other), link::RecordingError);
+    }
+}
+
+TEST_CASE("RecordingReader::require_depth_size：尺寸相同不丟，不同丟 RecordingError") {
+    std::stringstream file;
+    { link::RecordingWriter writer(file, 1, 160, 120); }
+    link::RecordingReader reader(file);
+
+    CHECK_NOTHROW(reader.require_depth_size(160, 120));
+    CHECK_THROWS_AS(reader.require_depth_size(120, 160), link::RecordingError);
 }

@@ -71,10 +71,6 @@ NamedScene check_frames(std::size_t hole_frames, std::size_t slope_frames) {
     return scene;
 }
 
-}  // namespace
-
-namespace {
-
 using Builder = NamedScene (*)(const Config::Camera& camera);
 
 struct Entry {
@@ -92,10 +88,10 @@ const std::vector<Entry>& scene_table() {
          [](const Config::Camera& camera) {
              return invalid_pixels({over_ground(camera, 0.0, 2 * kCellM, 0.0, 2 * kCellM)});
          }},
-        // Z 內一整排 4 格（y 從 Z 的一邊到另一邊），一直延伸到外圈外
+        // Z 內一整排 4 格（y 從 Z 的一邊到另一邊），一直延伸到外圈外一格（y = 外圈外緣再加一格）
         {"zone-row-invalid",
          [](const Config::Camera& camera) {
-             return invalid_pixels({over_ground(camera, 0.0, kCellM, -kZoneHalfM, 6 * kCellM)});
+             return invalid_pixels({over_ground(camera, 0.0, kCellM, -kZoneHalfM, kRingHalfM + kCellM)});
          }},
         // Z 的四個角落各一格，彼此不相鄰
         {"zone-4-cells-invalid",

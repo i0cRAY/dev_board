@@ -90,6 +90,16 @@
 | 2.14c | 每次連上就送數值不同的亂碼、或把錯亂的表頭分兩次送 | `corrupt frame header` 只印一次，不會每秒交替印 `connected` 和 `lost` |
 | 2.14d | 上面任一種之後換正常回放程式，再停掉 | 切出第一幀時印一次 `connected`；停掉後 `lost`／`cannot reach` 照印 |
 
+### 回放程式的命令列和終端機（M2 07，改到 `src/replay/main.cpp` 時要重跑，沒有自動測試）
+
+| # | 步驟 | 通過 |
+| - | ---- | ---- |
+| 2.27 | 回放程式給錯的選項：`--scene nope`、`--fps 0`、`--fps 1001`、`--mavlink-offset-ms abc`、`--fps`（沒給值）、`7.5`（M2 05 的位置參數）、`--play x --fps 5` | 都印一行說哪個選項錯在哪（`7.5` 是 `'7.5' is not an option`）、再印用法和場景清單，結束碼 2，不會啟動 |
+| 2.28 | 在終端機前景執行回放程式，按 `d`、`m`、`x`、`d`（不按 Enter），Ctrl-C | 每個 `d`、`m` 印一行（`depth stopped`、`MAVLink stopped`、`depth resumed`），`x` 不理、按鍵不回顯；結束後 `stty -a` 是 `icanon`、`echo` |
+| 2.29 | 在互動 shell 用 `&` 背景執行回放程式，在 shell 打字按 Enter，`jobs`；再 `fg`，按 `d`，Ctrl-C | `jobs` 是執行中，不是 `suspended (tty input)`；打的字進 shell；`fg` 之後 `d` 有反應；結束後終端機還原 |
+| 2.30 | 前景執行、Ctrl-Z、`bg`、`kill -TERM %1` | 程式結束（`jobs` 空的），不是停住；終端機設定沒被蓋掉（shell 的 `stty -a` 是 `icanon`、`echo`） |
+| 2.31 | `printf 'dmd\n' \| build/pc-debug/replay config/dev_board.json`（stdin 是管線） | 依序印 `depth stopped`、`MAVLink stopped`、`depth resumed`；管線關了之後程式照常跑 |
+
 ### 錄檔和回放
 
 | # | 步驟 | 通過 |

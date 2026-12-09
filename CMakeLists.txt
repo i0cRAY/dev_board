@@ -32,7 +32,7 @@ add_library(depth_downsample STATIC src/downsample/downsample.cpp)
 target_include_directories(depth_downsample PUBLIC src)
 
 # 測試和回放程式用，開發板主程式不連結
-add_library(synthetic_depth STATIC src/synthetic/synthetic_depth.cpp)
+add_library(synthetic_depth STATIC src/synthetic/synthetic_depth.cpp src/synthetic/scenes.cpp)
 target_include_directories(synthetic_depth PUBLIC src)
 target_link_libraries(synthetic_depth PRIVATE depth_downsample)
 

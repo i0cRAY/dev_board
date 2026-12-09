@@ -17,6 +17,7 @@ add_executable(dev_board_tests
   test_stale_data.cpp
   test_suggest.cpp
   test_synthetic_depth.cpp
+  test_synthetic_scenes.cpp
   test_third_party.cpp)
 target_link_libraries(dev_board_tests PRIVATE
   dev_board_link dev_board_core depth_downsample synthetic_depth doctest mavlink nlohmann_json)

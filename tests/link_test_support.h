@@ -19,7 +19,7 @@ namespace test_support {
 
 // server 端 link 解開開發板送出的一則；解不出來是空的
 inline std::optional<dev_board::link::BoardMessage> decode(const dev_board::link::Datagram& datagram) {
-    return dev_board::link::ServerLink{0}.on_datagram(datagram).message;
+    return dev_board::link::ServerLink{0}.on_datagram(datagram, dev_board::Now{}).message;
 }
 
 // 送出的 datagram 裡的 heartbeat（server 端 link 解得出來、種類是 heartbeat 的），照原本的順序。

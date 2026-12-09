@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "core/config.h"
 #include "core/decision_core.h"
@@ -26,13 +27,19 @@
 
 // 假 server：從 stdin 讀指令送推薦、換一個、確認；收開發板送來的訊息，解碼後印一行並寫檔（M2 spec Q7）。
 // height 在螢幕上每秒只印一行摘要，檔案照樣每則一行（M2 04 使用者決定 O1）。通訊的邏輯在 server 端 link。
-// 印出和寫檔的只有收到的訊息；送出的請求只印在螢幕上，server 回的 ack 不印
+// 印出和寫檔的只有收到的訊息；送出的請求和重送只印在螢幕上，server 回的 ack 不印。
+// drop、delay、restart 用來驗掉包、晚到、重啟（M2 06）：依 §9.1 丟掉的訊息（結果不是正在等的、seq 比上一則舊）
+// 只印在螢幕上，不寫檔
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// 等指令或資料時最多等多久就回頭看要不要結束、印 height 摘要
-constexpr int kStopCheckPeriodMs = 200;
+// 等指令或資料時最多等多久就回頭看要不要結束、印 height 摘要、讓 server 端 link 時間前進（重送請求，§9.1 300 ms）、
+// 送出晚到的 datagram。跟開發板的時間前進一樣 50 ms
+constexpr int kTickPeriodMs = 50;
+
+// delay 指令最多晚多久（只是擋掉打錯的數字）
+constexpr long kMaxDelayMs = 60000;
 
 // 一個 datagram 最多 1200 bytes（§9.1），收的緩衝留大一點，太長的照樣收進來再由解碼擋掉
 constexpr std::size_t kReceiveBufferBytes = 2048;
@@ -164,6 +171,22 @@ std::string describe(const dev_board::link::BoardMessage& message) {
            " timestamp=" + timestamp_text(message.envelope.timestamp_ms);
 }
 
+// server 送出的一則：請求（推薦的 exclude_last 也印）和 ack，欄位名稱照 §9.2
+struct DescribeServerPayload {
+    std::string operator()(const dev_board::SuggestRequest& request) const {
+        return std::string(dev_board::link::to_string(dev_board::link::AckType::suggest_request)) +
+               (request.exclude_last ? " exclude_last=true" : "") + " request_id=" + std::to_string(request.request_id);
+    }
+    std::string operator()(const dev_board::CheckRequest& request) const {
+        return std::string(dev_board::link::to_string(dev_board::link::AckType::check_request)) +
+               " request_id=" + std::to_string(request.request_id);
+    }
+    std::string operator()(const dev_board::link::Ack& ack) const {
+        return "ack ack_type=" + std::string(dev_board::link::to_string(ack.ack_type)) +
+               " request_id=" + std::to_string(ack.request_id);
+    }
+};
+
 // height 的螢幕摘要多久印一次（M2 04 使用者決定 O1：螢幕每秒一行，檔案每則一行）
 constexpr std::chrono::seconds kHeightSummaryPeriod{1};
 
@@ -205,7 +228,7 @@ private:
 };
 
 // 指令列：一行一個指令（M2 spec Q7）
-constexpr const char* kCommandHelp = "commands: suggest, next, check";
+constexpr const char* kCommandHelp = "commands: suggest, next, check, drop, delay <ms>, restart";
 
 class FakeServer {
 public:
@@ -228,11 +251,12 @@ public:
         while (!dev_board::program::stop_requested()) {
             // stdin 關掉（EOF）之後只收開發板的訊息
             pollfd ready[] = {socket_.poll_entry(), {reading_commands ? STDIN_FILENO : -1, POLLIN, 0}};
-            const int count = poll(ready, std::size(ready), kStopCheckPeriodMs);
+            const int count = poll(ready, std::size(ready), kTickPeriodMs);
             if (count < 0 && errno != EINTR) {
                 std::fprintf(stderr, "poll: %s\n", std::strerror(errno));
             }
             heights_.print_if_due(Clock::now(), elapsed_s());
+            tick();
             if (count > 0 && ready[1].revents != 0) {
                 reading_commands = command();
             }
@@ -246,6 +270,28 @@ public:
     }
 
 private:
+    // 一則晚 N ms 才送的 datagram（delay 指令）
+    struct Delayed {
+        Clock::time_point due;
+        dev_board::link::Datagram datagram;
+    };
+
+    // 時間前進：server 端 link 要重送的請求（§9.1）送出，到期的晚到 datagram 送出
+    void tick() {
+        const Clock::time_point now = Clock::now();
+        for (const dev_board::link::ServerLink::Request& request : server_.on_tick(now)) {
+            transmit(request.datagram, describe_request("resent", request));
+        }
+        for (auto delayed = delayed_.begin(); delayed != delayed_.end();) {
+            if (now >= delayed->due) {
+                socket_.send(delayed->datagram);
+                delayed = delayed_.erase(delayed);
+            } else {
+                ++delayed;
+            }
+        }
+    }
+
     // 啟動後幾秒，螢幕上看頻率用；檔案不加
     double elapsed_s() const { return std::chrono::duration<double>(Clock::now() - start_).count(); }
 
@@ -280,50 +326,108 @@ private:
 
     void run_command(const std::string& line) {
         const std::size_t begin = line.find_first_not_of(" \t\r");
-        const std::string word =
-            begin == std::string::npos ? "" : line.substr(begin, line.find_first_of(" \t\r", begin) - begin);
-        using dev_board::link::AckType;
+        const std::size_t word_end = begin == std::string::npos ? begin : line.find_first_of(" \t\r", begin);
+        const std::string word = begin == std::string::npos ? "" : line.substr(begin, word_end - begin);
+        const std::string argument =
+            word_end == std::string::npos ? "" : line.substr(word_end, line.find_last_not_of(" \t\r") + 1 - word_end);
         if (word == "suggest") {
-            send_request(to_string(AckType::suggest_request), "", server_.suggest());
+            send_request(server_.suggest(Clock::now()));
         } else if (word == "next") {
-            send_request(to_string(AckType::suggest_request), " exclude_last=true", server_.suggest_another());
+            send_request(server_.suggest_another(Clock::now()));
         } else if (word == "check") {
-            send_request(to_string(AckType::check_request), "", server_.check());
+            send_request(server_.check(Clock::now()));
+        } else if (word == "drop") {
+            drop_next_ = true;
+            say("next datagram will be dropped");
+        } else if (word == "delay") {
+            delay_command(argument);
+        } else if (word == "restart") {
+            restart();
         } else if (!word.empty()) {
             std::printf("unknown command '%s'; %s\n", word.c_str(), kCommandHelp);
             std::fflush(stdout);
         }
     }
 
-    // type 是 spec 的訊息名稱（請求的 ack_type 跟它同名，G-3 只寫一份），fields 是接在後面印的欄位
-    void send_request(std::string_view type, const char* fields, const dev_board::link::ServerLink::Request& request) {
-        socket_.send(request.datagram);
-        std::printf("[%8.3f s] sent %.*s%s request_id=%u\n", elapsed_s(), static_cast<int>(type.size()), type.data(),
-                    fields, request.request_id);
+    // delay <ms>：下一則要送的晚 N ms 才送，其他照常送（M2 spec Q7）
+    void delay_command(const std::string& argument) {
+        char* end = nullptr;
+        const long ms = std::strtol(argument.c_str(), &end, 10);
+        const bool valid = !argument.empty() && end != argument.c_str() &&
+                           end[std::strspn(end, " \t\r")] == '\0' && ms > 0 && ms <= kMaxDelayMs;
+        if (!valid) {
+            say("delay needs a number of milliseconds, 1 to " + std::to_string(kMaxDelayMs));
+            return;
+        }
+        delay_next_ = std::chrono::milliseconds(ms);
+        say("next datagram will be delayed " + std::to_string(ms) + " ms");
+    }
+
+    // restart：換新的 session_id，seq 和 request_id 從頭開始，就像 server 重啟（§9.1，M2 spec Q7）
+    void restart() {
+        session_id_ = dev_board::program::random_session_id();
+        server_ = dev_board::link::ServerLink(session_id_);
+        say("restarted: session_id " + std::to_string(session_id_));
+    }
+
+    void say(const std::string& text) const {
+        std::printf("[%8.3f s] %s\n", elapsed_s(), text.c_str());
         std::fflush(stdout);
+    }
+
+    // 請求印成「verb 訊息名稱 欄位」，名稱和欄位照 §9.2
+    std::string describe_request(const char* verb, const dev_board::link::ServerLink::Request& request) const {
+        return std::string(verb) + " " + std::visit(DescribeServerPayload{}, request.payload);
+    }
+
+    void send_request(const dev_board::link::ServerLink::Request& request) {
+        transmit(request.datagram, describe_request("sent", request));
+    }
+
+    // 送出一則 datagram：drop 指令讓它不送，delay 指令讓它晚到（M2 spec Q7）。text 是印出來的內容，空的不印
+    void transmit(const dev_board::link::Datagram& datagram, const std::string& text) {
+        if (drop_next_) {
+            drop_next_ = false;
+            say("dropped " + (text.empty() ? "an ack" : text));
+            return;
+        }
+        if (delay_next_) {
+            delayed_.push_back({Clock::now() + *delay_next_, datagram});
+            say("delayed " + std::to_string(delay_next_->count()) + " ms: " + (text.empty() ? "an ack" : text));
+            delay_next_.reset();
+            return;
+        }
+        socket_.send(datagram);
+        if (!text.empty()) {
+            say(text);
+        }
     }
 
     // 收到開發板的一則：印一行、寫檔；結果回 ack（server 端 link 決定）
     void receive(const dev_board::link::Datagram& datagram) {
-        const dev_board::link::ServerLink::Received received = server_.on_datagram(datagram);
+        const dev_board::link::ServerLink::Received received = server_.on_datagram(datagram, Clock::now());
         if (!received.message) {
             std::fprintf(stderr, "undecodable datagram: %zu bytes\n", datagram.size());
             return;
         }
         const std::string line = describe(*received.message);
-        if (const auto* height = std::get_if<dev_board::link::Height>(&received.message->payload)) {
+        if (!received.accepted) {
+            // §9.1 丟掉的：只印，不寫檔，也不算進 height 摘要
+            say("discarded " + line);
+        } else if (const auto* height = std::get_if<dev_board::link::Height>(&received.message->payload)) {
             heights_.add(*height);
         } else {
-            std::printf("[%8.3f s] %s\n", elapsed_s(), line.c_str());
-            std::fflush(stdout);
+            say(line);
         }
-        log_ << line << '\n' << std::flush;
-        if (!log_) {
-            // 檔案是拿來逐筆比對的（M2 spec user story 14），少寫了就不能當紀錄用：停下來報錯
-            throw std::runtime_error("cannot write " + log_path_);
+        if (received.accepted) {
+            log_ << line << '\n' << std::flush;
+            if (!log_) {
+                // 檔案是拿來逐筆比對的（M2 spec user story 14），少寫了就不能當紀錄用：停下來報錯
+                throw std::runtime_error("cannot write " + log_path_);
+            }
         }
         for (const dev_board::link::Datagram& ack : received.to_board) {
-            socket_.send(ack);
+            transmit(ack, "");
         }
     }
 
@@ -333,6 +437,9 @@ private:
     std::ofstream log_;
     std::uint32_t session_id_;  // §9.1：每次啟動隨機產生，結果的 request_session_id 要等於它
     dev_board::link::ServerLink server_;
+    bool drop_next_ = false;  // drop 指令：下一則要送的不送
+    std::optional<std::chrono::milliseconds> delay_next_;  // delay 指令：下一則要送的晚這麼久
+    std::vector<Delayed> delayed_;
     Clock::time_point start_;
     HeightSummary heights_;
 };

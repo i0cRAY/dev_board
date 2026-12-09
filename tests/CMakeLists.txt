@@ -2,12 +2,14 @@ add_executable(dev_board_tests
   test_main.cpp
   test_config.cpp
   test_downsample.cpp
+  test_link_describe.cpp
   test_drop_check.cpp
   test_exclusion.cpp
   test_height.cpp
   test_link_depth_tcp.cpp
   test_link_heartbeat.cpp
   test_link_mavlink_height.cpp
+  test_link_recording.cpp
   test_link_reliability.cpp
   test_link_requests.cpp
   test_sim_time.cpp

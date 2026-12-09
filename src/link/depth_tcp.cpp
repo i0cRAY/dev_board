@@ -14,6 +14,16 @@ bool fits_u16(int value) { return value >= 0 && value <= std::numeric_limits<std
 
 }  // namespace
 
+DepthHeader read_depth_header(const std::uint8_t* bytes) {
+    DepthHeader header{};
+    header.payload_size = static_cast<std::uint32_t>(little_endian::get(bytes, 4));
+    header.frame_id = static_cast<std::uint32_t>(little_endian::get(bytes + 4, 4));
+    header.timestamp_ms = little_endian::get(bytes + 8, 8);
+    header.width = static_cast<std::uint16_t>(little_endian::get(bytes + 16, 2));
+    header.height = static_cast<std::uint16_t>(little_endian::get(bytes + 18, 2));
+    return header;
+}
+
 std::vector<std::uint8_t> encode_depth_frame(const DepthFrame& frame) {
     if (!fits_u16(frame.width) || !fits_u16(frame.height)) {
         throw std::invalid_argument("encode_depth_frame: width or height does not fit uint16");

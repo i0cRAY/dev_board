@@ -24,6 +24,10 @@ struct DepthHeader {
     std::uint16_t height;
 };
 
+// 從 bytes 開頭讀一個表頭，一個欄位一個欄位讀（§4）。呼叫端確定 bytes 至少有 kDepthHeaderBytes 個。
+// 接收端（link 的 depth::Reader）和回放程式切幀都用這一份
+DepthHeader read_depth_header(const std::uint8_t* bytes);
+
 // 一幀包成 TCP 上的位元組：表頭一個欄位一個欄位寫（§4），後面接 depth_mm。回放程式和測試用。
 // depth_mm 的長度不是 width × height、或寬高不在 0～65535 時丟 std::invalid_argument
 std::vector<std::uint8_t> encode_depth_frame(const DepthFrame& frame);

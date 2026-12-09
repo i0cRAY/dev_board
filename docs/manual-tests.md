@@ -4,14 +4,14 @@
 
 - 每個里程碑做完時跑它那一節；M6 再把全部跑一次
 - 每跑一項，在下面的紀錄表寫日期、版本（`git rev-parse --short HEAD`）、結果；不過的寫看到什麼
-- 工具還沒做的（回放程式、橋接程式）標了「M2 做」或「M3 做」，指令到時候補
+- 工具還沒做的（橋接程式）標了「M3 做」，指令到時候補
 
 ## 共通：每次開始前
 
 - [ ] `git status` 乾淨，記下 commit
 - [ ] `ctest --preset pc-debug` 全過
 - [ ] 確認 `config/dev_board.json` 的連線（IP、port）和這次的環境一致
-- [ ] 打開回放紀錄（M2 做），每項測試都留一份，出問題可以回放
+- [ ] 打開回放紀錄：開發板程式加 `--record <檔案>`（PC 上才開，H1V1 的 rootfs 是 ramdisk 不要錄），每項測試都留一份，出問題可以離線回放（M2 一節的「錄檔和回放」）
 
 ## M2 通訊：回放程式＋假 server（PC）
 
@@ -33,6 +33,24 @@
 
   ```bash
   build/pc-debug/dev_board config/dev_board.json
+  ```
+
+- 錄檔和回放（M2 08）：開發板程式加 `--record <檔案>`，把交給開發板端 `link` 的每個輸入（TCP 收到的位元組、MAVLink、server 的 datagram、時間前進、斷線和重連）連同本機時間寫進檔案（二進位，一秒約 1 MB，格式見 `src/link/recording.h`）。檔頭記這次的 `session_id` 和設定檔 `camera.depth` 的寬高；回放要用錄的時候同一份設定檔（寬高不同會報錯，門檻不同檢查不到）。檔案已經存在時拒絕錄（不會蓋掉），要重錄先自己刪掉
+
+  ```bash
+  build/pc-debug/dev_board config/dev_board.json --record rec.bin
+  ```
+
+  離線回放：不開 socket，照錄檔裡的本機時間把輸入依序餵給開發板端 `link`，把它要送的 datagram 解碼後一行一行印出來，格式跟假 server 寫的檔案一樣（`session_id` 也是錄的那一次的），同一份錄檔每次印的都一樣
+
+  ```bash
+  build/pc-debug/dev_board config/dev_board.json --replay-offline rec.bin
+  ```
+
+  走網路播回去：回放程式等開發板連上，照錄檔裡的相對時間送 TCP 位元組（一幀一幀）和 MAVLink；server 的 datagram 不送，要的話在假 server 重按。播完印一行就結束
+
+  ```bash
+  build/pc-debug/replay config/dev_board.json --play rec.bin
   ```
 
 ### 基本流程
@@ -67,6 +85,16 @@
 | 2.14b | `depth_host` 設成同網段沒開機的位址 | `connect timed out`、`No route to host` 各印一次，不輪流洗版 |
 | 2.14c | 每次連上就送數值不同的亂碼、或把錯亂的表頭分兩次送 | `corrupt frame header` 只印一次，不會每秒交替印 `connected` 和 `lost` |
 | 2.14d | 上面任一種之後換正常回放程式，再停掉 | 切出第一幀時印一次 `connected`；停掉後 `lost`／`cannot reach` 照印 |
+
+### 錄檔和回放
+
+| # | 步驟 | 通過 |
+| - | ---- | ---- |
+| 2.22 | 開發板程式加 `--record rec.bin`（`rec.bin` 已經有的話先刪掉），回放 3 m 平地，假 server 按「推薦」、「確認」各一次，Ctrl-C 結束三支程式。再 `--replay-offline rec.bin` 兩次，輸出各存成檔案 | 兩次輸出完全一樣；跟假 server 的 log 檔逐行相同（`diff` 沒有差別） |
+| 2.23 | 開新的假 server、開發板程式（不加 `--record`），回放程式 `--play rec.bin` | 播完印 `recording finished`；假 server 的 `height` 的 `agl` 都是 3.000，heartbeat `state=ok`、`fps` 約 30 |
+| 2.24 | 錄檔用 `head -c` 剪掉尾巴，離線回放和 `--play` | 都印「最後一個輸入不完整」的警告，前面的照回放；不是錄檔的檔案（例如假 server 的 log）回報 `not a recording`、結束碼 1 |
+| 2.25 | `--record` 指到已經存在的檔案；離線回放和 `--play` 用 `camera.depth` 尺寸不同的設定檔（複製一份改寬高） | 前者印 `refusing to overwrite`、結束碼 1、原檔不變；後者印 `recording was made with camera.depth 160x120, the config has …`、結束碼 1 |
+| 2.26 | `--play` 播一份錄到錯亂表頭的錄檔（用 M2 03 的亂碼來源錄的，或手寫一個） | `--play` 印 `corrupt frame header … skipping until the recorded reconnect`，不把錯亂的位元組送上網（要看開發板怎麼處理錯亂表頭用離線回放） |
 
 ### 回放場景（複驗）
 
@@ -157,3 +185,4 @@
 | 2026-12-08 | 7e81dbb | 2.3～2.5 | 通過 | Claude 跑（pc-debug＋sanitizer），假 server 從 FIFO 讀指令：回放 7.5 m，`suggest` → `ack ack_type=suggest_request`、`drop_suggestion ok=true pixel_u=320 pixel_v=240 forward_m=0.000 right_m=0.000 depth_m=7.500`，`request_session_id` 是假 server 的；`next` → 第二點 `forward_m=-2.250 right_m=0.000`，離第一點 2.25 m；換回放 3 m，`check` → `ack ack_type=check_request` 同一毫秒，0.32 s 後 `drop_check ok=true reason=null`。推薦的 ack 在 pc-debug 晚 260 ms 才到（ack 和結果在核心算完推薦後一起送），pc-release 是 6～10 ms |
 | 2026-12-08 | 361e8f8 | 2.3～2.5 | 通過 | Claude 跑（pc-debug＋sanitizer），review 修正後重跑（ack 不等推薦算完、結果帶核心接受的請求的 session）：回放 7.5 m，`suggest` 送出後 12 ms 收到 `ack ack_type=suggest_request`，再 232 ms 收到 `drop_suggestion ok=true pixel_u=320 pixel_v=240 forward_m=0.000 right_m=0.000 depth_m=7.500`；`next` 10 ms 收到 ack，第二點 `pixel_v=341 forward_m=-2.250 right_m=0.000`，離第一點 2.25 m（排除半徑 2.0）；換回放 3 m，`check` 14 ms 收到 `ack ack_type=check_request`，0.33 s 後 `drop_check ok=true reason=null`。三個結果的 `request_session_id` 都是假 server 的 session_id。四支程式 SIGTERM 都 exit 0 |
 | 2026-12-09 | b6e1ced | 2.12～2.14 | 通過 | Claude 跑（pc-debug＋sanitizer），回放 3 m，假 server 從 FIFO 讀指令。2.12：`drop`、`check`（request_id 0 不送）、`delay 500`，350 ms 後 `check`（request_id 1）→ 0 的 300 ms 重送晚 500 ms 到；只收到 1 的結果（`drop_check request_id=1 ok=true`，送出 0.33 s 後），0 的 `ack` 在 0.36 s 後才到，沒有 0 的結果。2.13：`restart`（新 session_id，request_id 從 0）→ `check` 0、`suggest` 1 都有結果，`request_session_id` 是新的，沒被當成重複；殺掉假 server 重開（log 另開）→ 開發板沒重啟，heartbeat `seq` 743 接著收，`check` 0 有結果。2.14：殺掉開發板重開 → heartbeat 新 `session_id`、`seq` 從 1 起都收到（`discarded` 0 則），`check` 1 有結果；回放程式印 `disconnected`、`connected`，`ss` 數到 1 條連線。收幀途中重啟 server 是已知限制（§12），這次沒測 |
+| 2026-12-09 | 590f682 | 2.22～2.26 | 通過 | Claude 跑（pc-debug＋sanitizer），QA 子代理獨立再跑一次：2.22 錄 3 m 平地（推薦、確認各一次），`--replay-offline` 兩次輸出相同，跟假 server 的 log 逐行相同（301／125 行，`diff` 無差別）；2.23 `--play` 播回去 256 幀、1167 則 MAVLink，`agl` 都是 3.000，heartbeat `state=ok`、`fps` 29～31，Ctrl-C 印 `recording stopped`；2.24 剪尾巴的錄檔、非錄檔、不存在的檔都符合；2.25 `--record` 指到已存在的檔案印 `refusing to overwrite`、結束碼 1、原檔不變，`camera.depth` 尺寸不同（160x120 的錄檔配 80x60 的設定檔）兩種模式都印 `recording was made with camera.depth 160x120, the config has 80x60` 結束碼 1；2.26 手寫的 v2 錄檔（好幀、壞表頭、重連、好幀）`--play` 印 `corrupt frame header … skipping until the recorded reconnect`，用 TCP 客戶端收到的正好是好幀、沒有壞位元組。錄檔格式版本 2，讀到版本 1 或 3 報版本不對 |

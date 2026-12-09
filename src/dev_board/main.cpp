@@ -7,7 +7,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,6 +19,9 @@
 #include "core/config.h"
 #include "dev_board/depth_connection.h"
 #include "link/board_link.h"
+#include "link/describe.h"
+#include "link/offline_replay.h"
+#include "link/recording.h"
 #include "program/session_id.h"
 #include "program/stop_signal.h"
 #include "program/udp.h"
@@ -71,7 +77,32 @@ private:
     std::vector<std::uint8_t> buffer_;
 };
 
-void run(const dev_board::Config& config) {
+// 錄檔打開時：交給 link 的每個輸入都寫進檔案（M2 spec Q3）。先開 socket 再開檔，綁不到 port 時不會清掉舊的錄檔
+class Recorder {
+public:
+    Recorder(const std::string& path, std::uint32_t session_id, const dev_board::Intrinsics& depth)
+        : file_(open(path)), writer_(file_, session_id, depth.width, depth.height) {}
+    dev_board::link::RecordingWriter& writer() { return writer_; }
+
+private:
+    // 開不了要在寫檔頭之前報，訊息才有檔名。已經有這個檔就不開（M2 08 review A1 使用者決定）：
+    // 錄檔是追問題的唯一證據，不能重打一次指令就蓋掉
+    static std::ofstream open(const std::string& path) {
+        if (std::filesystem::is_regular_file(path)) {
+            throw std::runtime_error("refusing to overwrite " + path + " (delete it first to record again)");
+        }
+        std::ofstream file(path, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("cannot write " + path);
+        }
+        return file;
+    }
+
+    std::ofstream file_;
+    dev_board::link::RecordingWriter writer_;
+};
+
+void run(const dev_board::Config& config, const std::optional<std::string>& record_path) {
     const std::uint32_t session_id = dev_board::program::random_session_id();
     // 送給 server（§9.1）
     const dev_board::program::UdpSocket server_socket;
@@ -80,6 +111,12 @@ void run(const dev_board::Config& config) {
     UdpReceiver commands(config.network.command_port, "command");
     dev_board::DepthConnection depth(config);
     dev_board::link::BoardLink board(config, session_id);
+    std::optional<Recorder> recorder;
+    if (record_path) {
+        recorder.emplace(*record_path, session_id, config.camera.depth);
+        board.record_to(recorder->writer());
+        std::printf("recording to %s\n", record_path->c_str());
+    }
     // 核心要求至少每 timing.interpolation_max_ms 時間前進一次（decision_core.h），設得比 50 ms 小時照它
     const Clock::duration tick_period =
         std::min<Clock::duration>(kTickPeriodMs, std::chrono::milliseconds(config.timing.interpolation_max_ms));
@@ -130,16 +167,47 @@ void run(const dev_board::Config& config) {
     }
 }
 
+// 離線回放（M2 spec Q10）：不開 socket，讀錄檔、把開發板端 link 要送的 datagram 解碼後一行一行印出來，
+// 格式跟假 server 的檔案一樣（逐行可以比對）
+void replay_offline(const dev_board::Config& config, const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    const dev_board::link::OfflineReplay replayed = dev_board::link::replay_offline(file, config);
+    for (const dev_board::link::Datagram& datagram : replayed.sent) {
+        std::printf("%s\n", dev_board::link::describe(datagram).c_str());
+    }
+    if (replayed.truncated) {
+        std::fprintf(stderr, "warning: the last input in %s is incomplete (recording was cut off)\n", path.c_str());
+    }
+}
+
+constexpr const char* kUsage =
+    "usage: %s <config.json> [--record <file>]\n"
+    "       %s <config.json> --replay-offline <file>\n";
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
+    // 錄檔要自己加 --record 才開，沒有擋 H1V1：H1V1 的 rootfs 是 ramdisk，不要在板子上加（M2 spec Q3）
+    std::optional<std::string> record_path;
+    std::optional<std::string> offline_path;
+    if (argc == 4 && std::strcmp(argv[2], "--record") == 0) {
+        record_path = argv[3];
+    } else if (argc == 4 && std::strcmp(argv[2], "--replay-offline") == 0) {
+        offline_path = argv[3];
+    } else if (argc != 2) {
+        std::fprintf(stderr, kUsage, argv[0], argv[0]);
         return 2;
     }
     dev_board::program::handle_stop_signals();
     try {
-        run(dev_board::load_config(argv[1]));
+        if (offline_path) {
+            replay_offline(dev_board::load_config(argv[1]), *offline_path);
+            return 0;
+        }
+        run(dev_board::load_config(argv[1]), record_path);
     } catch (const dev_board::ConfigError& error) {
         std::fprintf(stderr, "config error: %s\n", error.what());
         return 1;

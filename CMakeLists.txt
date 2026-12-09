@@ -41,8 +41,8 @@ target_compile_options(depth_downsample PRIVATE $<$<CONFIG:Debug>:-O2>)
 target_compile_options(synthetic_depth PRIVATE $<$<CONFIG:Debug>:-O2>)
 
 # 通訊的純邏輯（A-1）：不開 socket、不讀時鐘，socket 和 poll 迴圈在各支程式
-add_library(dev_board_link STATIC src/link/board_link.cpp src/link/depth_reader.cpp src/link/depth_tcp.cpp
-  src/link/messages.cpp src/link/px4_mavlink.cpp src/link/server_link.cpp src/link/wire.cpp)
+add_library(dev_board_link STATIC src/link/board_link.cpp src/link/depth_reader.cpp src/link/describe.cpp src/link/depth_tcp.cpp
+  src/link/messages.cpp src/link/offline_replay.cpp src/link/px4_mavlink.cpp src/link/recording.cpp src/link/server_link.cpp src/link/wire.cpp)
 target_include_directories(dev_board_link PUBLIC src)
 target_link_libraries(dev_board_link PUBLIC dev_board_core PRIVATE mavlink)
 

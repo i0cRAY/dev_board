@@ -29,6 +29,24 @@ int board_acks(const Net& net, link::AckType type) {
     return count;
 }
 
+// server 回的 ack，種類是 type 的次數
+int server_acks(const Net& net, link::AckType type) {
+    int count = 0;
+    for (const Sent<link::Ack>& sent : net.server_sent_of<link::Ack>()) {
+        count += sent.message.ack_type == type ? 1 : 0;
+    }
+    return count;
+}
+
+// 開發板送出的確認結果裡，請求是第一個 server session（kServerSession）的次數
+int check_results_for_first_session(const Net& net) {
+    int count = 0;
+    for (const Sent<link::DropCheck>& sent : net.board_sent_of<link::DropCheck>()) {
+        count += sent.message.request_session_id == Net::kServerSession ? 1 : 0;
+    }
+    return count;
+}
+
 }  // namespace
 
 TEST_CASE("算完後重複的推薦請求：回 ack，重送快取的結果，不重算（§9.1 去重）") {
@@ -230,11 +248,7 @@ TEST_CASE("server 的 session_id 換了：停止重送上一個 session 的結�
     net.press_suggest();
     net.run_to(3000);
 
-    int old_session_results = 0;
-    for (const Sent<link::DropCheck>& sent : net.board_sent_of<link::DropCheck>()) {
-        old_session_results += sent.message.request_session_id == Net::kServerSession ? 1 : 0;
-    }
-    CHECK(old_session_results == 2);
+    CHECK(check_results_for_first_session(net) == 2);
 }
 
 TEST_CASE("重複的請求從快取重送結果，這一次也照 300 ms 沒 ack 重送最多 3 次（M2 06 使用者決定）") {
@@ -361,11 +375,7 @@ TEST_CASE("結果重複送達：第二次不是正在等的 request_id，照樣�
         discarded_checks += std::holds_alternative<link::DropCheck>(message.payload) ? 1 : 0;
     }
     CHECK(discarded_checks == 1);
-    int acks = 0;
-    for (const Sent<link::Ack>& sent : net.server_sent_of<link::Ack>()) {
-        acks += sent.message.ack_type == link::AckType::drop_check ? 1 : 0;
-    }
-    CHECK(acks == 2);
+    CHECK(server_acks(net, link::AckType::drop_check) == 2);
 }
 
 TEST_CASE("結果的 request_session_id 跟 server 目前的不同：丟掉，照樣回 ack（§9.1、§12）") {
@@ -508,11 +518,7 @@ TEST_CASE("server 重啟之前收到、重啟之後才算出結果的請求：�
 
     net.run_to(3000);
 
-    int old_session_results = 0;
-    for (const Sent<link::DropCheck>& sent : net.board_sent_of<link::DropCheck>()) {
-        old_session_results += sent.message.request_session_id == Net::kServerSession ? 1 : 0;
-    }
-    CHECK(old_session_results == 1);
+    CHECK(check_results_for_first_session(net) == 1);
 }
 
 TEST_CASE("再問一次只問一次：再問之後結果還是沒來，不會再問第三次（§9.1）") {
@@ -547,12 +553,9 @@ TEST_CASE("不是正在等的 request_id 的結果：照樣回 ack，內容丟�
         discarded_15 += check && check->request_id == request_15 ? 1 : 0;
     }
     CHECK(discarded_15 == 1);
-    int acks = 0;
-    for (const Sent<link::Ack>& sent : net.server_sent_of<link::Ack>()) {
-        acks += sent.message.ack_type == link::AckType::drop_check ? 1 : 0;
-    }
     // 收到的每個結果都回 ack，包括丟掉的
-    CHECK(acks == static_cast<int>(net.accepted_of<link::DropCheck>().size()) + discarded_checks);
+    CHECK(server_acks(net, link::AckType::drop_check) ==
+          static_cast<int>(net.accepted_of<link::DropCheck>().size()) + discarded_checks);
 }
 
 TEST_CASE("快取重送之前已經重送過幾次：重複的請求到，重送的次數從頭算（M2 06 使用者決定）") {
@@ -619,4 +622,33 @@ TEST_CASE("推薦和確認的 request_id 相同：各自算、各自去重、各
         CHECK(net.board_sent_of<link::DropSuggestion>().size() == 4);
         CHECK(net.board_sent_of<link::DropCheck>().size() == 1);
     }
+}
+
+TEST_CASE("seq 剛好跟上一則一樣不算舊：重複送達的 height 兩則都收（§9.1 只丟「比上一則舊」的，review P2）") {
+    Net net(config());
+    // 沒有資料：每次時間前進（50 ms）送一個 height。第一個送兩次，seq 一樣
+    net.duplicate(Direction::to_server, board_sends<link::Height>(), 1);
+
+    net.run_to(200);
+
+    CHECK(net.discarded.empty());
+}
+
+TEST_CASE("舊請求晚到的 ack 不會讓新請求停止重送：ack 只對得上它自己的 request_id（§9.1，review P2）") {
+    Net net(config());
+    // 結果全部掉包，才看得出 ack 對重送的影響
+    net.drop(Direction::to_server, board_sends<link::DropCheck>(), 1000);
+    net.delay(Direction::to_server, board_ack(link::AckType::check_request), 500, 1);  // 舊請求的 ack 晚到
+    net.drop(Direction::to_server, board_ack(link::AckType::check_request), 1000);    // 新請求的 ack 全部掉包
+    net.press_check();
+    net.run_to(100);
+    const std::uint32_t newer = net.press_check().request_id;
+
+    net.run_to(1100);
+
+    int newer_sends = 0;
+    for (const Sent<CheckRequest>& sent : net.server_sent_of<CheckRequest>()) {
+        newer_sends += sent.message.request_id == newer ? 1 : 0;
+    }
+    CHECK(newer_sends == 4);  // 100 ms 送出，300 ms 間隔重送 3 次，晚到的舊 ack（約 510 ms）不影響
 }

@@ -23,10 +23,14 @@
   build/pc-debug/fake_server config/dev_board.json fake_server.log
   ```
 
-- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送平地 3 m 的合成深度、30 FPS；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點（其他場景、FPS、時間偏移在 M2 07 加）。第二個參數是平地離地高度（公尺，預設 3，2.3、2.4 用 7.5）。印出連上、斷線、關掉舊連線
+- 回放程式：當 TCP server，綁設定檔的 `network.depth_port`，送合成深度；同時代替 PX4 用 UDP 送 MAVLink 到 `network.board_host`、`mavlink_port`：`ATTITUDE` 100 Hz、`LOCAL_POSITION_NED` 30 Hz，`time_boot_ms` 跟深度幀的 sim time 同一個零點。印出連上、斷線、關掉舊連線。選項（都可以不給）：
+  - `--scene <名字>`：場景，預設 `flat-3m`。名字寫錯會印可用的名字。`flat-3m`、`flat-7.5m`（平地離地 3 m、7.5 m）；`zone-2x2-invalid`、`zone-row-invalid`、`zone-4-cells-invalid`、`zone-all-invalid`（3 m 平地，Z 內 2×2 格、一整排 4 格延伸到外圈外、4 個分開的格、整片 Z 的深度像素改成 0，2.15～2.18）；`check-8ok-2hole`、`check-7ok-3hole`、`check-4ok-3hole-3slope`（3 m，每 10 幀一個循環：8 幀平地＋2 幀 `hole`、7＋3、4＋3 `hole`＋3 `slope`，2.19～2.21；循環的 10 幀不管確認從哪一幀開始收，各種幀的數量都一樣。前提是開發板收到連續的 10 幀：FPS 開很高或板子太慢而丟幀時數量會變，用預設的 30 FPS）
+  - `--fps <1～1000>`：深度的 FPS，預設 30（2.11 用 5）。MAVLink 頻率不變
+  - `--mavlink-offset-ms <毫秒>`：MAVLink 的 `time_boot_ms` 加上這個偏移，可以是負的（2.9 用 2000）。負的偏移在最前面幾秒算出來是負數，那幾秒不送 MAVLink
+  - 執行中按鍵（不用按 Enter，stdin 是終端機時；從管線讀也行）：`d` 停掉／恢復深度，`m` 停掉／恢復 MAVLink，每次印一行。停掉時連線和計時照舊，只是不送；恢復後 sim time、`time_boot_ms` 是現在的時間，所以開發板看到的是一段空白。停掉深度超過 3 秒開發板會因為 `recv` 逾時重連（§4），連線自己恢復
 
   ```bash
-  build/pc-debug/replay config/dev_board.json 7.5
+  build/pc-debug/replay config/dev_board.json --scene flat-7.5m
   ```
 
 - 開發板程式：送到設定檔的 `network.server_host`、`server_port`，綁 `network.command_port` 收 server 的請求，啟動時印出這次的 `session_id`；主動連 `network.depth_host`、`depth_port` 收深度，連不上或斷線時每 1 秒重連，印出連上和斷線的原因；綁 `network.mavlink_port`（預設 14541，14540 是 server 在用）收 MAVLink，只收不送
@@ -59,20 +63,20 @@
 | - | ---- | ------ | ---- |
 | 2.1 | 只開開發板程式 | 假 server 收到的 heartbeat | 1 Hz；`state` = `no_depth`，`timestamp` = `null` |
 | 2.2 | 開回放程式（3 m 平地） | heartbeat、`height` | `state` = `ok`；`height` ≥ 10 Hz、`agl` ≈ 3.0 |
-| 2.3 | 回放 7.5 m，假 server 送「推薦」 | 推薦結果 | 找得到；有 `ack` |
+| 2.3 | 回放 7.5 m（`--scene flat-7.5m`），假 server 送「推薦」 | 推薦結果 | 找得到；有 `ack` |
 | 2.4 | 接著送「換一個」 | 第二個點 | 離第一個點 ≥ 排除半徑 |
-| 2.5 | 回放 3 m，送「確認」 | 確認結果 | 合格（`ok=true`） |
+| 2.5 | 回放 3 m（`--scene flat-3m`，預設），送「確認」 | 確認結果 | 合格（`ok=true`） |
 
 ### 異常（M1 測過規則，這裡走網路複驗）
 
 | # | 步驟 | 通過 |
 | - | ---- | ---- |
-| 2.6 | 只送深度、不送 MAVLink，按「推薦」和「確認」 | 都回 `no_px4` |
-| 2.7 | 回放中途停掉深度，按「推薦」 | 回 `no_depth`，不會用舊資料回 `ok=true` |
-| 2.8 | 回放中途停掉 MAVLink，按「推薦」 | 回 `no_px4`，不會一直等 |
-| 2.9 | MAVLink 的時間故意加 2 秒 | 回 `no_px4` |
+| 2.6 | 只送深度、不送 MAVLink（回放程式開著，按 `m` 停掉 MAVLink，等 2 秒），按「推薦」和「確認」 | 都回 `no_px4` |
+| 2.7 | 回放中途停掉深度（按 `d`，等 1 秒），按「推薦」；再按 `d` 恢復，heartbeat 回到 `ok` | 回 `no_depth`，不會用舊資料回 `ok=true` |
+| 2.8 | 回放中途停掉 MAVLink（按 `m`，等 1.5 秒），按「推薦」；再按 `m` 恢復後再按一次，要找得到 | 回 `no_px4`，不會一直等 |
+| 2.9 | MAVLink 的時間故意加 2 秒（`replay config/dev_board.json --mavlink-offset-ms 2000`） | 回 `no_px4` |
 | 2.10 | 確認收幀途中再送一次（`request_id` 較大） | 只回新的那個 |
-| 2.11 | 深度降到 5 FPS，按「確認」 | 回 `no_depth` |
+| 2.11 | 深度降到 5 FPS（`--fps 5`），按「確認」 | 回 `no_depth` |
 
 ### 異常（這裡第一次測）
 
@@ -85,6 +89,17 @@
 | 2.14b | `depth_host` 設成同網段沒開機的位址 | `connect timed out`、`No route to host` 各印一次，不輪流洗版 |
 | 2.14c | 每次連上就送數值不同的亂碼、或把錯亂的表頭分兩次送 | `corrupt frame header` 只印一次，不會每秒交替印 `connected` 和 `lost` |
 | 2.14d | 上面任一種之後換正常回放程式，再停掉 | 切出第一幀時印一次 `connected`；停掉後 `lost`／`cannot reach` 照印 |
+
+### 回放程式的命令列和終端機（M2 07，改到 `src/replay/main.cpp` 時要重跑，沒有自動測試）
+
+| # | 步驟 | 通過 |
+| - | ---- | ---- |
+| 2.27 | 回放程式給錯的選項：`--scene nope`、`--fps 0`、`--fps 1001`、`--mavlink-offset-ms abc`、`--fps`（沒給值）、`7.5`（M2 05 的位置參數）、`--play x --fps 5` | 都印一行說哪個選項錯在哪（`7.5` 是 `'7.5' is not an option`）、再印用法和場景清單，結束碼 2，不會啟動 |
+| 2.28 | 在終端機前景執行回放程式，按 `d`、`m`、`x`、`d`（不按 Enter），Ctrl-C | 每個 `d`、`m` 印一行（`depth stopped`、`MAVLink stopped`、`depth resumed`），`x` 不理、按鍵不回顯；結束後 `stty -a` 是 `icanon`、`echo` |
+| 2.29 | 在互動 shell 用 `&` 背景執行回放程式，在 shell 打字按 Enter，`jobs`；再 `fg`，按 `d`，Ctrl-C | `jobs` 是執行中，不是 `suspended (tty input)`；打的字進 shell；`fg` 之後 `d` 有反應；結束後終端機還原 |
+| 2.30 | 前景執行、Ctrl-Z、`bg`、`kill -TERM %1`（bash 和 zsh 各做一次） | 程式結束（`jobs` 空的），不是停住；shell 的提示列沒被蓋掉：打幾個字再按方向鍵左，行編輯正常（不會印出 `^[[D`） |
+| 2.32 | 前景執行、Ctrl-Z、`fg`，按 `d`（不按 Enter），Ctrl-C | `fg` 之後 `d` 馬上印 `depth stopped`、不回顯；結束後 `stty -a` 是 `icanon`、`echo` |
+| 2.31 | `printf 'dmd\n' \| build/pc-debug/replay config/dev_board.json`（stdin 是管線） | 依序印 `depth stopped`、`MAVLink stopped`、`depth resumed`；管線關了之後程式照常跑 |
 
 ### 錄檔和回放
 
@@ -100,13 +115,13 @@
 
 | # | 步驟 | 通過 |
 | - | ---- | ---- |
-| 2.15 | Z 內 2×2 格像素改成 0 | `hole` |
-| 2.16 | Z 內一整排 4 格、延伸到外圈外改成 0 | `hole` |
-| 2.17 | Z 內 4 個分開的格改成 0 | `invalid_depth` |
-| 2.18 | 整片 Z 改成 0 | `invalid_depth` |
-| 2.19 | 確認的 10 幀：8 合格＋2 `hole` | `ok=true` |
-| 2.20 | 7 合格＋3 `hole` | `ok=false`、`hole` |
-| 2.21 | 4 合格＋3 `hole`＋3 `slope` | `ok=false`、`hole`（平手） |
+| 2.15 | `--scene zone-2x2-invalid`：Z 內 2×2 格像素改成 0，按「確認」 | `hole` |
+| 2.16 | `--scene zone-row-invalid`：Z 內一整排 4 格、延伸到外圈外改成 0，按「確認」 | `hole` |
+| 2.17 | `--scene zone-4-cells-invalid`：Z 內 4 個分開的格改成 0，按「確認」 | `invalid_depth` |
+| 2.18 | `--scene zone-all-invalid`：整片 Z 改成 0，按「確認」 | `invalid_depth` |
+| 2.19 | `--scene check-8ok-2hole`：確認的 10 幀 8 合格＋2 `hole`，按「確認」 | `ok=true` |
+| 2.20 | `--scene check-7ok-3hole`：7 合格＋3 `hole`，按「確認」 | `ok=false`、`hole` |
+| 2.21 | `--scene check-4ok-3hole-3slope`：4 合格＋3 `hole`＋3 `slope`，按「確認」 | `ok=false`、`hole`（平手） |
 
 ## M3 橋接＋Gazebo（Gazebo 組的電腦）
 
@@ -186,3 +201,4 @@
 | 2026-12-08 | 361e8f8 | 2.3～2.5 | 通過 | Claude 跑（pc-debug＋sanitizer），review 修正後重跑（ack 不等推薦算完、結果帶核心接受的請求的 session）：回放 7.5 m，`suggest` 送出後 12 ms 收到 `ack ack_type=suggest_request`，再 232 ms 收到 `drop_suggestion ok=true pixel_u=320 pixel_v=240 forward_m=0.000 right_m=0.000 depth_m=7.500`；`next` 10 ms 收到 ack，第二點 `pixel_v=341 forward_m=-2.250 right_m=0.000`，離第一點 2.25 m（排除半徑 2.0）；換回放 3 m，`check` 14 ms 收到 `ack ack_type=check_request`，0.33 s 後 `drop_check ok=true reason=null`。三個結果的 `request_session_id` 都是假 server 的 session_id。四支程式 SIGTERM 都 exit 0 |
 | 2026-12-09 | b6e1ced | 2.12～2.14 | 通過 | Claude 跑（pc-debug＋sanitizer），回放 3 m，假 server 從 FIFO 讀指令。2.12：`drop`、`check`（request_id 0 不送）、`delay 500`，350 ms 後 `check`（request_id 1）→ 0 的 300 ms 重送晚 500 ms 到；只收到 1 的結果（`drop_check request_id=1 ok=true`，送出 0.33 s 後），0 的 `ack` 在 0.36 s 後才到，沒有 0 的結果。2.13：`restart`（新 session_id，request_id 從 0）→ `check` 0、`suggest` 1 都有結果，`request_session_id` 是新的，沒被當成重複；殺掉假 server 重開（log 另開）→ 開發板沒重啟，heartbeat `seq` 743 接著收，`check` 0 有結果。2.14：殺掉開發板重開 → heartbeat 新 `session_id`、`seq` 從 1 起都收到（`discarded` 0 則），`check` 1 有結果；回放程式印 `disconnected`、`connected`，`ss` 數到 1 條連線。收幀途中重啟 server 是已知限制（§12），這次沒測 |
 | 2026-12-09 | 590f682 | 2.22～2.26 | 通過 | Claude 跑（pc-debug＋sanitizer），QA 子代理獨立再跑一次：2.22 錄 3 m 平地（推薦、確認各一次），`--replay-offline` 兩次輸出相同，跟假 server 的 log 逐行相同（301／125 行，`diff` 無差別）；2.23 `--play` 播回去 256 幀、1167 則 MAVLink，`agl` 都是 3.000，heartbeat `state=ok`、`fps` 29～31，Ctrl-C 印 `recording stopped`；2.24 剪尾巴的錄檔、非錄檔、不存在的檔都符合；2.25 `--record` 指到已存在的檔案印 `refusing to overwrite`、結束碼 1、原檔不變，`camera.depth` 尺寸不同（160x120 的錄檔配 80x60 的設定檔）兩種模式都印 `recording was made with camera.depth 160x120, the config has 80x60` 結束碼 1；2.26 手寫的 v2 錄檔（好幀、壞表頭、重連、好幀）`--play` 印 `corrupt frame header … skipping until the recorded reconnect`，用 TCP 客戶端收到的正好是好幀、沒有壞位元組。錄檔格式版本 2，讀到版本 1 或 3 報版本不對 |
+| 2026-12-09 | 3e2de42 | 2.6～2.11、2.15～2.21、2.27～2.32 | 通過 | Claude 跑（pc-debug＋sanitizer），QA 子代理獨立跑過兩輪（a5e196e、a64da5f、aa1b1ba）。2.6 按 `m` 停 MAVLink 後推薦、確認都 `no_px4`；2.7 按 `d` 後推薦 `no_depth`、再按 `d` heartbeat 回 `ok fps=30`（停超過 3 秒開發板印 `no data for 3000 ms` 重連）；2.8 停 MAVLink 推薦 `no_px4`，恢復後推薦 `ok=true`；2.9 `--mavlink-offset-ms 2000` 推薦 `no_px4`；2.10 相隔 0.15 秒送兩次確認，兩個都有 ack，只有 request_id=1 有結果；2.11 `--fps 5` 確認 `no_depth`、heartbeat `fps=5`。2.15～2.21（HEAD，各一次，QA 各 3～4 次相同）：`zone-2x2-invalid` `hole`（`hole:10`）、`zone-row-invalid` `hole`、`zone-4-cells-invalid` `invalid_depth`、`zone-all-invalid` `invalid_depth`、`check-8ok-2hole` `ok=true`、`check-7ok-3hole` `ok=false reason=hole counts={hole:3}`、`check-4ok-3hole-3slope` `hole`（`hole:3,slope:3`，平手取 hole）。2.27～2.32：錯的選項各印一行訊息和用法、結束碼 2；終端機單鍵不用 Enter、結束後還原；背景 `&` 不被 SIGTTIN 停掉、`fg` 後有反應；前景 Ctrl-Z、`bg`、`kill -TERM` 結束且 bash 的 readline 提示列不被蓋掉；Ctrl-Z、`fg` 後單鍵模式回來；管線 `printf 'dmd\n'` 正常。2.16 在網路上跟 2.15 一樣是 `hole:10`，分不出新的整排 4 格（用逐像素的單元測試分）。2.4 的第二個點離第一個點 2.25 m（排除半徑 2.0） |

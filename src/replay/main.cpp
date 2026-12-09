@@ -280,17 +280,12 @@ private:
     Clock::time_point next_;
 };
 
-// 從終端機（或管線）收執行中的按鍵。stdin 是終端機時切成逐字元模式，按鍵不用 Enter；結束時還原
+// 從終端機（或管線）收執行中的按鍵。stdin 是終端機時切成逐字元模式，按鍵不用 Enter；結束時還原。
+// 背景執行時（行程群組不是終端機的前景）讀 stdin 或改終端機設定都會被 SIGTTIN／SIGTTOU 停掉，所以那時不讀、不改；
+// 之後被 fg 拉到前景才開始收
 class KeyInput {
 public:
-    KeyInput() {
-        // 背景執行時（行程群組不是終端機的前景）改終端機設定會被 SIGTTOU 停掉，那就不改
-        if (isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) == getpgrp() && tcgetattr(STDIN_FILENO, &saved_) == 0) {
-            termios raw = saved_;
-            raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
-            restore_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
-        }
-    }
+    KeyInput() : on_terminal_(isatty(STDIN_FILENO) != 0) {}
     ~KeyInput() {
         if (restore_) {
             tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
@@ -302,8 +297,12 @@ public:
     // 這一刻已經按下、還沒讀的鍵，不等。stdin 關了（EOF、管線的另一端關掉）之後都回空的
     std::string pending() {
         std::string keys;
+        if (closed_ || (on_terminal_ && !in_foreground())) {
+            return keys;
+        }
+        enter_raw_mode_once();
         pollfd fd = {STDIN_FILENO, POLLIN, 0};
-        if (closed_ || poll(&fd, 1, 0) <= 0) {
+        if (poll(&fd, 1, 0) <= 0) {
             return keys;
         }
         char buffer[64];
@@ -317,6 +316,22 @@ public:
     }
 
 private:
+    static bool in_foreground() { return tcgetpgrp(STDIN_FILENO) == getpgrp(); }
+
+    void enter_raw_mode_once() {
+        if (!on_terminal_ || raw_tried_) {
+            return;
+        }
+        raw_tried_ = true;
+        if (tcgetattr(STDIN_FILENO, &saved_) == 0) {
+            termios raw = saved_;
+            raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
+            restore_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        }
+    }
+
+    bool on_terminal_;
+    bool raw_tried_ = false;
     termios saved_{};
     bool restore_ = false;
     bool closed_ = false;
@@ -546,45 +561,50 @@ struct Arguments {
     std::optional<std::string> play;  // --play 的錄檔
 };
 
-// 解析 argv[2] 以後的選項，場景要是 scene_names() 裡的。--play 不能跟 --scene、--fps、--mavlink-offset-ms 一起用（播錄檔不用它們）。錯的回空的
+// 解析 argv[2] 以後的選項，場景要是 scene_names() 裡的。--play 不能跟 --scene、--fps、--mavlink-offset-ms 一起用
+// （播錄檔不用它們）。錯的印出哪個選項錯在哪裡，回空的
 std::optional<Arguments> parse_arguments(int argc, char** argv) {
+    const auto reject = [](const std::string& option, const std::string& problem) {
+        std::fprintf(stderr, "%s: %s\n", option.c_str(), problem.c_str());
+        return std::nullopt;
+    };
     Arguments arguments;
     bool live_option_given = false;
     for (int i = 2; i < argc; i += 2) {
         const std::string option = argv[i];
         if (i + 1 >= argc) {
-            return std::nullopt;
+            return reject(option, "needs a value");
         }
-        const char* value = argv[i + 1];
+        const std::string value = argv[i + 1];
         if (option == "--play") {
             arguments.play = value;
-        } else if (option == "--scene") {
+            continue;
+        }
+        live_option_given = true;
+        if (option == "--scene") {
             const std::vector<std::string>& names = dev_board::synthetic::scene_names();
             if (std::find(names.begin(), names.end(), value) == names.end()) {
-                return std::nullopt;
+                return reject(option, "unknown scene '" + value + "'");
             }
             arguments.live.scene = value;
-            live_option_given = true;
         } else if (option == "--fps") {
-            const std::optional<std::int64_t> fps = parse_integer(value, 1, kMaxFramesPerSecond);
+            const std::optional<std::int64_t> fps = parse_integer(value.c_str(), 1, kMaxFramesPerSecond);
             if (!fps) {
-                return std::nullopt;
+                return reject(option, "expected an integer 1-" + std::to_string(kMaxFramesPerSecond) + ", got '" + value + "'");
             }
             arguments.live.frames_per_second = static_cast<int>(*fps);
-            live_option_given = true;
         } else if (option == "--mavlink-offset-ms") {
-            const std::optional<std::int64_t> offset = parse_integer(value, -kMaxMavlinkOffsetMs, kMaxMavlinkOffsetMs);
+            const std::optional<std::int64_t> offset = parse_integer(value.c_str(), -kMaxMavlinkOffsetMs, kMaxMavlinkOffsetMs);
             if (!offset) {
-                return std::nullopt;
+                return reject(option, "expected an integer within +-" + std::to_string(kMaxMavlinkOffsetMs) + ", got '" + value + "'");
             }
             arguments.live.mavlink_offset_ms = *offset;
-            live_option_given = true;
         } else {
-            return std::nullopt;
+            return reject(option, "unknown option");
         }
     }
     if (arguments.play && live_option_given) {
-        return std::nullopt;
+        return reject("--play", "cannot be combined with --scene, --fps or --mavlink-offset-ms");
     }
     return arguments;
 }

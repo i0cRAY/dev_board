@@ -1,19 +1,20 @@
 # 05: 推薦和確認請求、結果、ack
 
 Status: ready-for-agent
+Closed: 2026-12-09
 Blocked by: 04
 
 **What to build:** 在假 server 打 `suggest`、`next`、`check`，開發板馬上回 ack，之後送回推薦或確認的結果，假 server 回 ack。網路正常時「推薦 → 換一個 → 確認」跑得完（manual-tests 2.3～2.5）。
 
 **Seams:** 開發板端 `link`（M2 spec 的 Testing Decisions，唯一的接縫）
 
-- [ ] 暫定編碼加上 `suggest_request`、`check_request`、`ack`、`drop_suggestion`、`drop_check`：「沒有值」、`ok=false` 的位置欄位、`counts` 固定陣列照 M2 spec
-- [ ] 開發板端 `link`：請求轉成核心的事件，馬上回 ack；結果帶 `request_session_id` 送出
-- [ ] server 端 `link`：送推薦、換一個（`exclude_last`）、確認；收到結果回 ack
-- [ ] 測試：推薦找到、找不到（`counts` 四個都列）、確認合格、不合格（只列出現過的）、換一個離第一點 ≥ 排除半徑
-- [ ] 假 server 指令 `suggest`、`next`、`check`
-- [ ] 手動：manual-tests 2.3～2.5 通過，記在紀錄表
-- [ ] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
+- [x] 暫定編碼加上 `suggest_request`、`check_request`、`ack`、`drop_suggestion`、`drop_check`：「沒有值」、`ok=false` 的位置欄位、`counts` 固定陣列照 M2 spec
+- [x] 開發板端 `link`：請求轉成核心的事件，馬上回 ack；結果帶 `request_session_id` 送出
+- [x] server 端 `link`：送推薦、換一個（`exclude_last`）、確認；收到結果回 ack
+- [x] 測試：推薦找到、找不到（`counts` 四個都列）、確認合格、不合格（只列出現過的）、換一個離第一點 ≥ 排除半徑
+- [x] 假 server 指令 `suggest`、`next`、`check`
+- [x] 手動：manual-tests 2.3～2.5 通過，記在紀錄表
+- [x] `pc-debug`、`pc-release`、`h1v1`＋qemu 測試通過
 
 ## Comments
 
@@ -48,3 +49,4 @@ Blocked by: 04
 - 7d0aac6 的副作用（後續 QA 看到）：資料狀態不是 ok 時，每個確認請求多送一則 `agl=null` 的 height（多的那次時間前進回的）。M2 spec「height」：核心回一個高度就送一個，不另外限速，所以照送。
 - 後續 QA 也看到（不是這次的改動造成的）：MAVLink 斷掉時幀在等內插，height 最多停約 170 ms，低於 §9.2 的 10 Hz。
 
+2026-12-09（關閉）：Merged in https://github.com/i0cRAY/dev_board/pull/20. merge 後的 main（441bcf0）跟 PR 的 head（ce33766）是同一棵樹，`h1v1`＋qemu 在 7d0aac6 跑過（之後只改文件）：`Status: SUCCESS!`。

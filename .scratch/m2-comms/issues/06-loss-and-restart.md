@@ -1,6 +1,7 @@
 # 06: 掉包和重啟：重送、去重、結果快取、session
 
 Status: ready-for-agent
+Closed: 2026-12-09
 Blocked by: 05
 
 **What to build:** 請求、ack、結果任何一則掉包或晚到，兩邊照 §9.1 重送，重送不會算兩次；任一邊重啟後，新訊息不會因為 `seq`、`request_id` 從頭開始而被丟掉（manual-tests 2.12～2.14）。
@@ -30,3 +31,5 @@ Blocked by: 05
 - review 補的測試（P2，變異測試找到）：seq 剛好跟上一則一樣的 height 照收；舊請求晚到的 ack 不會讓新請求停止重送。
 - 變異測試留下的等價變異：`ServerLink` 的 height／heartbeat 兩個 seq 欄位互換名字（`s10_swap`）：兩個欄位還是各自獨立，沒有輸入分得出來。
 - 驗證：pc-debug、pc-release ctest 全過；h1v1 交叉編譯＋qemu 跑 dev_board_tests 全過。manual-tests 2.12～2.14 在 b6e1ced 通過，記在紀錄表；QA（pc-debug，子代理獨立跑）沒有 fail，額外跑了錯誤的 `delay` 參數、連續 drop／delay、drop 在 ack 上、結果掉包後 2.5 秒再問、開發板沒開時請求重送。
+
+2026-12-09（關閉）：Merged in https://github.com/i0cRAY/dev_board/pull/21（squash，b07cc62）。CI（pc-debug、pc-release）在 PR 的 head（fab6e29）全綠；`h1v1`＋qemu 在 fab6e29 跑過（310 個測試案例全過，squash merge 的樹跟 PR head 相同）。

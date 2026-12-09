@@ -79,14 +79,19 @@ private:
 // 錄檔打開時：交給 link 的每個輸入都寫進檔案（M2 spec Q3）。先開 socket 再開檔，綁不到 port 時不會清掉舊的錄檔
 class Recorder {
 public:
-    Recorder(const std::string& path, std::uint32_t session_id) : file_(path, std::ios::binary), writer_(file_, session_id) {
-        if (!file_) {
-            throw std::runtime_error("cannot write " + path);
-        }
-    }
+    Recorder(const std::string& path, std::uint32_t session_id) : file_(open(path)), writer_(file_, session_id) {}
     dev_board::link::RecordingWriter& writer() { return writer_; }
 
 private:
+    // 開不了要在寫檔頭之前報，訊息才有檔名
+    static std::ofstream open(const std::string& path) {
+        std::ofstream file(path, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("cannot write " + path);
+        }
+        return file;
+    }
+
     std::ofstream file_;
     dev_board::link::RecordingWriter writer_;
 };

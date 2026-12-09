@@ -416,7 +416,9 @@ void play_recording(const dev_board::Config& config, const std::string& path) {
     while (!dev_board::program::stop_requested() && !server.drained()) {
         server.serve(Clock::now() + kWaitForBoard);
     }
-    std::printf("recording finished: %zu frames, %zu MAVLink datagrams\n", server.frames_enqueued(), mavlink_sent);
+    // Ctrl-C 中斷時不是播完：讓人看得出來
+    std::printf("recording %s: %zu frames, %zu MAVLink datagrams\n",
+                dev_board::program::stop_requested() ? "stopped" : "finished", server.frames_enqueued(), mavlink_sent);
     if (reader.truncated()) {
         std::printf("warning: the last input in %s is incomplete (recording was cut off)\n", path.c_str());
     }

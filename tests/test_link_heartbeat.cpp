@@ -29,12 +29,11 @@ Now at(std::int64_t ms) { return Now{} + std::chrono::milliseconds(ms); }
 
 TEST_CASE("沒有資料時 heartbeat 是 no_depth、timestamp 沒有值、fps 0（manual-tests 2.1）") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
-    link::ServerLink server;
 
     const std::vector<link::Datagram> sent = heartbeats(board.on_tick(at(0)));
 
     REQUIRE(sent.size() == 1);
-    const std::optional<link::BoardMessage> message = server.on_datagram(sent[0]);
+    const std::optional<link::BoardMessage> message = decode(sent[0]);
     REQUIRE(message);
     CHECK(message->envelope.session_id == kSessionId);
     CHECK_FALSE(message->envelope.timestamp_ms);
@@ -99,7 +98,6 @@ TEST_CASE("中斷剛好一個週期以上時也從現在重排：落在排定時
 
 TEST_CASE("每則送出的訊息 seq 都比上一則多 1，heartbeat 和 height 共用（§9.1 每個發送端各自遞增）") {
     link::BoardLink board(load_config(kConfigPath), kSessionId);
-    link::ServerLink server;
 
     // 沒有資料：每次時間前進都送一則沒有值的 height（M2 04），第 0、1000、2000 ms 再各加一則 heartbeat
     std::vector<link::Datagram> sent;
@@ -112,7 +110,7 @@ TEST_CASE("每則送出的訊息 seq 都比上一則多 1，heartbeat 和 height
     REQUIRE(sent.size() == 41 + 3);
     std::vector<std::uint32_t> seqs;
     for (const link::Datagram& datagram : sent) {
-        const std::optional<link::BoardMessage> message = server.on_datagram(datagram);
+        const std::optional<link::BoardMessage> message = decode(datagram);
         REQUIRE(message);
         seqs.push_back(message->envelope.seq);
     }
@@ -156,7 +154,6 @@ link::Datagram heartbeat_bytes() {
 }  // namespace
 
 TEST_CASE("server 端解得出照暫定編碼表手寫的 heartbeat") {
-    link::ServerLink server;
 
     link::Datagram bytes = heartbeat_bytes();
     bytes[9] = 1;  // timestamp 有值：123250 = 0x01E172
@@ -166,7 +163,7 @@ TEST_CASE("server 端解得出照暫定編碼表手寫的 heartbeat") {
     bytes[18] = 2;  // no_px4
     bytes[19] = 0x2C;  // fps 300 = 0x012C
     bytes[20] = 0x01;
-    const std::optional<link::BoardMessage> message = server.on_datagram(bytes);
+    const std::optional<link::BoardMessage> message = decode(bytes);
 
     REQUIRE(message);
     CHECK(message->envelope.session_id == 0x0A0B0C0D);
@@ -178,44 +175,40 @@ TEST_CASE("server 端解得出照暫定編碼表手寫的 heartbeat") {
 }
 
 TEST_CASE("state 代碼 0 解成 ok（暫定編碼：DataState 宣告順序 ok、no_depth、no_px4 從 0 排）") {
-    link::ServerLink server;
 
-    const std::optional<link::BoardMessage> message = server.on_datagram(heartbeat_bytes());
+    const std::optional<link::BoardMessage> message = decode(heartbeat_bytes());
 
     REQUIRE(message);
     CHECK(name(std::get<link::Heartbeat>(message->payload).state) == "ok");
 }
 
 TEST_CASE("解不出來的 datagram 回空的：長度不對") {
-    link::ServerLink server;
     link::Datagram shorter = heartbeat_bytes();
     shorter.pop_back();
     link::Datagram longer = heartbeat_bytes();
     longer.push_back(0);
 
-    CHECK_FALSE(server.on_datagram({}));
-    CHECK_FALSE(server.on_datagram(shorter));
-    CHECK_FALSE(server.on_datagram(longer));
+    CHECK_FALSE(decode({}));
+    CHECK_FALSE(decode(shorter));
+    CHECK_FALSE(decode(longer));
 }
 
 TEST_CASE("解不出來的 datagram 回空的：不認得的訊息種類") {
-    link::ServerLink server;
     link::Datagram unknown = heartbeat_bytes();
     unknown[0] = 0;
     link::Datagram past_table = heartbeat_bytes();
     past_table[0] = 8;
 
-    CHECK_FALSE(server.on_datagram(unknown));
-    CHECK_FALSE(server.on_datagram(past_table));
+    CHECK_FALSE(decode(unknown));
+    CHECK_FALSE(decode(past_table));
 }
 
 TEST_CASE("解不出來的 datagram 回空的：state 和旗標不認得的代碼") {
-    link::ServerLink server;
     link::Datagram state = heartbeat_bytes();
     state[18] = 3;  // DataState 只有 0～2
     link::Datagram flag = heartbeat_bytes();
     flag[9] = 2;  // 旗標只有 0、1
 
-    CHECK_FALSE(server.on_datagram(state));
-    CHECK_FALSE(server.on_datagram(flag));
+    CHECK_FALSE(decode(state));
+    CHECK_FALSE(decode(flag));
 }

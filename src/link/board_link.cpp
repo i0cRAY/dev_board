@@ -27,6 +27,7 @@ BoardLink::BoardLink(const Config& config, std::uint32_t session_id)
 TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, Now now) {
     const depth::Reader::Read read = depth_.feed(data, size);
     TcpOutcome outcome{read.corrupt, read.frames, {}};
+    feed_requests(outcome.to_server);
     // §9.2 fps：最近 1 秒從 TCP 切出的幀數，被丟掉的舊幀也算（M2 spec「heartbeat」）
     frames_at_.insert(frames_at_.end(), static_cast<std::size_t>(read.frames), now);
     if (read.newest) {
@@ -39,6 +40,7 @@ TcpOutcome BoardLink::on_tcp_bytes(const std::uint8_t* data, std::size_t size, N
 
 std::vector<Datagram> BoardLink::on_mavlink(const std::uint8_t* data, std::size_t size, Now now) {
     std::vector<Datagram> to_server;
+    feed_requests(to_server);
     for (const px4::Sample& sample : px4::parse(data, size)) {
         send_results(std::visit(FeedCore{*this, now}, sample), to_server);
     }
@@ -56,6 +58,55 @@ Results BoardLink::FeedCore::operator()(const Position& position) const {
     return link.core_.on_position(position, now);
 }
 
+std::vector<Datagram> BoardLink::on_server_datagram(const std::uint8_t* data, std::size_t size, Now now) {
+    std::vector<Datagram> to_server;
+    const std::optional<ServerMessage> message = wire::decode_server_message(Datagram(data, data + size));
+    if (message) {
+        std::visit(HandleServer{*this, message->envelope.session_id, now, to_server}, message->payload);
+    }
+    return to_server;
+}
+
+// §9.1：請求馬上回 ack。交給核心排到下一個事件：推薦要算一陣子，ack 不能等它（QA S9）
+void BoardLink::HandleServer::operator()(const SuggestRequest& request) const {
+    to_server.push_back(link.encode(Ack{AckType::suggest_request, request.request_id}));
+    link.requests_.push_back({request, session_id, now});
+}
+
+void BoardLink::HandleServer::operator()(const CheckRequest& request) const {
+    to_server.push_back(link.encode(Ack{AckType::check_request, request.request_id}));
+    link.requests_.push_back({request, session_id, now});
+}
+
+// 排著的請求照收到的順序、用收到時的「現在」交給核心：核心看到的事件順序和時間跟馬上交給它一樣
+void BoardLink::feed_requests(std::vector<Datagram>& to_server) {
+    for (const Queued& queued : requests_) {
+        std::visit(FeedRequest{*this, queued.session_id, queued.now, to_server}, queued.request);
+    }
+    requests_.clear();
+}
+
+// 新的推薦請求一定取代等待中的，重送的也重算（decision_core.h）：之後的推薦結果都是這一個的
+void BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
+    link.suggestion_ = {request.request_id, session_id};
+    link.send_results(link.core_.on_suggest_request(request, now), to_server);
+}
+
+// 先讓時間前進到收到請求的那一刻：等待中的確認該回的在這裡回（帶它自己的 session）。之後同一刻核心只照
+// request_id 決定收不收：沒有等待中的、或比它大才取代，相同或比較小的不理（decision_core.h），
+// 這次回的確認結果一定是新的這個的（資料過期馬上回）。不先前進的話，等待中的可能在 on_check_request 裡、
+// 核心已經不理新的之後才收滿，新的只回了 ack，link 也猜錯核心等的是哪個（review R2-A1）
+void BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
+    link.send_results(link.core_.on_tick(now), to_server);
+    if (!link.check_ || request.request_id > link.check_->request_id) {
+        link.check_ = Asked{request.request_id, session_id};
+    }
+    link.send_results(link.core_.on_check_request(request, now), to_server);
+}
+
+// server 收到結果的 ack：用來停止重送結果（§9.1），重送在 M2 06
+void BoardLink::HandleServer::operator()(const Ack&) const {}
+
 void BoardLink::on_tcp_disconnected(Now) { depth_.reset(); }
 
 void BoardLink::on_tcp_connected(Now) { depth_.reset(); }
@@ -65,6 +116,16 @@ void BoardLink::send_results(const Results& results, std::vector<Datagram>& to_s
     if (results.height) {
         to_server.push_back(encode(Height{results.height->agl}));
     }
+    if (const std::optional<dev_board::DropSuggestion>& s = results.drop_suggestion) {
+        to_server.push_back(encode(DropSuggestion{s->request_id, suggestion_.session_id, s->frame_timestamp, s->ok,
+                                                  s->point, s->reason, s->counts}));
+    }
+    if (const std::optional<dev_board::DropCheck>& c = results.drop_check) {
+        // 核心只會回等待中的確認，check_ 一定有值
+        to_server.push_back(encode(
+            DropCheck{c->request_id, check_.value().session_id, c->frame_timestamp, c->ok, c->reason, c->counts}));
+        check_.reset();
+    }
 }
 
 Datagram BoardLink::encode(BoardMessage::Payload payload) {
@@ -72,8 +133,9 @@ Datagram BoardLink::encode(BoardMessage::Payload payload) {
 }
 
 std::vector<Datagram> BoardLink::on_tick(Now now) {
-    const Results results = core_.on_tick(now);
     std::vector<Datagram> to_server;
+    feed_requests(to_server);
+    const Results results = core_.on_tick(now);
     send_results(results, to_server);
     if (next_heartbeat_ && now < *next_heartbeat_) {
         return to_server;

@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "core/decision_core.h"
+#include "link/messages.h"
 
 using namespace dev_board;
 
@@ -34,4 +35,11 @@ TEST_CASE("§9.2：DataState 對到 heartbeat 的 state 字串") {
     CHECK(to_string(DataState::ok) == "ok");
     CHECK(to_string(DataState::no_depth) == "no_depth");
     CHECK(to_string(DataState::no_px4) == "no_px4");
+}
+
+TEST_CASE("§9.2：AckType 對到訊息種類的字串") {
+    CHECK(link::to_string(link::AckType::suggest_request) == "suggest_request");
+    CHECK(link::to_string(link::AckType::check_request) == "check_request");
+    CHECK(link::to_string(link::AckType::drop_suggestion) == "drop_suggestion");
+    CHECK(link::to_string(link::AckType::drop_check) == "drop_check");
 }

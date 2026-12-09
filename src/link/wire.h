@@ -9,7 +9,9 @@
 namespace dev_board::link::wire {
 
 Datagram encode(const BoardMessage& message);
-// 解不出來（長度不對、不認得的訊息種類或代碼）回空的：網路收到的資料，不是呼叫端的錯（C-1）
+Datagram encode(const ServerMessage& message);
+// 解不出來（長度不對、不認得的訊息種類或代碼、不是這個方向的種類）回空的：網路收到的資料，不是呼叫端的錯（C-1）
 std::optional<BoardMessage> decode_board_message(const Datagram& datagram);
+std::optional<ServerMessage> decode_server_message(const Datagram& datagram);
 
 }  // namespace dev_board::link::wire

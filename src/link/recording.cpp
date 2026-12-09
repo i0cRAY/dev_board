@@ -18,6 +18,11 @@ constexpr std::array<char, 4> kMagic = {'D', 'B', 'R', 'C'};
 constexpr std::uint16_t kFormatVersion = 2;
 // 檔頭：magic、版本 u16、session_id u32、camera.depth 的寬 u16、高 u16
 constexpr std::size_t kHeaderBytes = 4 + 2 + 4 + 2 + 2;
+// 檔頭各欄位的位置
+constexpr std::size_t kVersionOffset = 4;
+constexpr std::size_t kSessionIdOffset = 6;
+constexpr std::size_t kDepthWidthOffset = 10;
+constexpr std::size_t kDepthHeightOffset = 12;
 // 每個輸入的固定部分：種類 u8、現在 i64、資料長度 u32
 constexpr std::size_t kInputHeaderBytes = 1 + 8 + 4;
 
@@ -84,18 +89,23 @@ void RecordingWriter::write(InputKind kind, Now now, const std::uint8_t* data, s
 }
 
 RecordingReader::RecordingReader(std::istream& in) : in_(in) {
+    // 先讀到版本為止：舊版（版本 1）的檔頭比較短，沒有後面的欄位，不能因為讀不滿就說不是錄檔
     std::array<std::uint8_t, kHeaderBytes> header{};
-    if (!read_exact(in_, header.data(), header.size()) || std::memcmp(header.data(), kMagic.data(), kMagic.size()) != 0) {
+    if (!read_exact(in_, header.data(), kVersionOffset + 2) ||
+        std::memcmp(header.data(), kMagic.data(), kMagic.size()) != 0) {
         throw RecordingError("not a recording (bad header)");
     }
-    const auto version = static_cast<std::uint16_t>(little_endian::get(header.data() + 4, 2));
+    const auto version = static_cast<std::uint16_t>(little_endian::get(header.data() + kVersionOffset, 2));
     if (version != kFormatVersion) {
         throw RecordingError("recording format version " + std::to_string(version) + ", this program reads version " +
                              std::to_string(kFormatVersion));
     }
-    session_id_ = static_cast<std::uint32_t>(little_endian::get(header.data() + 6, 4));
-    depth_width_ = static_cast<int>(little_endian::get(header.data() + 10, 2));
-    depth_height_ = static_cast<int>(little_endian::get(header.data() + 12, 2));
+    if (!read_exact(in_, header.data() + kVersionOffset + 2, kHeaderBytes - (kVersionOffset + 2))) {
+        throw RecordingError("not a recording (bad header)");
+    }
+    session_id_ = static_cast<std::uint32_t>(little_endian::get(header.data() + kSessionIdOffset, 4));
+    depth_width_ = static_cast<int>(little_endian::get(header.data() + kDepthWidthOffset, 2));
+    depth_height_ = static_cast<int>(little_endian::get(header.data() + kDepthHeightOffset, 2));
 }
 
 void RecordingReader::require_depth_size(int width, int height) const {

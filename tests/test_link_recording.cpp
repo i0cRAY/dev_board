@@ -108,9 +108,13 @@ TEST_CASE("不是錄檔、檔頭不完整、版本不認得都丟 RecordingError
     std::istringstream not_recording(std::string("hello, world, not a recording"));
     CHECK_THROWS_AS(link::RecordingReader{not_recording}, link::RecordingError);
 
-    // 版本欄位剛好是 1 的別種檔案，也要靠 magic 擋下來
+    // 版本欄位剛好是 2 的別種檔案，也要靠 magic 擋下來
     std::istringstream wrong_magic(std::string("NOPE\x02\x00\x00\x00\x00\x00\xA0\x00\x78\x00", 14));
     CHECK_THROWS_WITH_AS(link::RecordingReader{wrong_magic}, doctest::Contains("not a recording"), link::RecordingError);
+
+    // 舊版（版本 1）的檔頭只有 10 bytes：也要說是版本不對，不是「不是錄檔」
+    std::istringstream old_version(std::string("DBRC\x01\x00\x00\x00\x00\x00", 10));
+    CHECK_THROWS_WITH_AS(link::RecordingReader{old_version}, doctest::Contains("version 1"), link::RecordingError);
 
     std::istringstream short_header(std::string("DBRC\x01\x00", 6));
     CHECK_THROWS_AS(link::RecordingReader{short_header}, link::RecordingError);
@@ -380,7 +384,8 @@ TEST_CASE("設定檔的 camera.depth 尺寸跟錄的時候不同：離線回放�
     other.camera.depth.height = 60;
     std::istringstream in(session.file);
 
-    CHECK_THROWS_WITH_AS(link::replay_offline(in, other), doctest::Contains("160x120"), link::RecordingError);
+    const std::string recorded = std::to_string(kDepthWidth) + "x" + std::to_string(kDepthHeight);
+    CHECK_THROWS_WITH_AS(link::replay_offline(in, other), doctest::Contains(recorded.c_str()), link::RecordingError);
     std::istringstream again(session.file);
     CHECK_THROWS_WITH_AS(link::replay_offline(again, other), doctest::Contains("80x60"), link::RecordingError);
 }

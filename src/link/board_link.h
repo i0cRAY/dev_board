@@ -116,8 +116,7 @@ private:
     // 結果是哪個請求的，照核心的約定（decision_core.h）推：不能只看 request_id，server 重啟後
     // 新的 session 會用到同樣的 request_id（review A1），同一個請求也可能重複送達（review S1）
     Asked suggestion_{};  // 最後交給核心的推薦請求：新的一定取代舊的，推薦的結果都是它的
-    Asked check_{};  // 核心最後接受的確認請求：確認的結果都是它的
-    bool check_waiting_ = false;  // check_ 還沒回結果
+    std::optional<Asked> check_;  // 核心等待中的確認請求，跟核心的一樣：接受時設、回結果時清掉
     std::deque<Now> frames_at_;  // 最近從 TCP 切出的每一幀的本機時間，舊的在前
     // §9.1 外層的 timestamp：最後一次已知的 sim time（只來自深度幀和 PX4，最後收到的那一筆），從沒收過是空的
     std::optional<std::uint64_t> sim_time_ms_;

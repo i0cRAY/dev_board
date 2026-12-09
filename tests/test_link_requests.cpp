@@ -670,3 +670,56 @@ TEST_CASE("等待中的確認被更大的 request_id 取代：結果帶新的 se
     CHECK(checks[0].request_id == 1);
     CHECK(checks[0].request_session_id == kServerSession + 1);
 }
+
+TEST_CASE("等待中的確認在新的請求交給核心的同一刻收滿：先回它，新的確認照樣收，不會只回 ack（§9.1，review R2-A1）") {
+    Pair pair;
+    pair.hover(hover(3.0), 1, 1000);
+    const std::uint32_t old_id = pair.press(pair.server.check(), 1030);
+    std::int64_t sim_ms = 1000;
+    for (std::uint32_t frame_id = 2; frame_id <= 10; ++frame_id) {
+        sim_ms += 100;
+        pair.hover(hover(3.0), frame_id, sim_ms);
+    }
+    REQUIRE(pair.received<link::DropCheck>().empty());
+    // 第 11 幀只有前一筆 PX4：等內插（timing.interpolation_max_ms 100），2100 之後才收進確認
+    pair.mavlink(attitude_bytes(1990, hover(3.0)), 1990);
+    pair.mavlink(position_bytes(1990, hover(3.0), 0, 0), 1990);
+    pair.tcp(depth_frame_bytes(pair.config, 11, 2000, hover(3.0), {}), 2000);
+    REQUIRE(pair.received<link::DropCheck>().empty());
+    // server 重啟，同一個 request_id，到的時候第 11 幀的等待已經到期：舊的確認收滿 10 幀先回，
+    // 新的不是重送（等待中的已經回了），要照樣收幀、回結果
+    link::ServerLink restarted(kServerSession + 1);
+    const link::ServerLink::Request again = restarted.check();
+    REQUIRE(again.request_id == old_id);
+    pair.press(again, 2105);
+    pair.tick(2106);
+    REQUIRE(pair.received<link::DropCheck>().size() == 1);
+    sim_ms = 2100;
+    for (std::uint32_t frame_id = 12; frame_id <= 21; ++frame_id) {
+        sim_ms += 100;
+        pair.hover(hover(3.0), frame_id, sim_ms);
+    }
+
+    const std::vector<link::DropCheck> checks = pair.received<link::DropCheck>();
+    REQUIRE(checks.size() == 2);
+    CHECK(checks[0].request_session_id == kServerSession);
+    CHECK(checks[1].ok);
+    CHECK(checks[1].request_session_id == kServerSession + 1);
+}
+
+TEST_CASE("server 重啟後推薦的 request_id 比較小：結果帶新的 session（§9.1 request_session_id、§12，review R2-S1）") {
+    Pair pair;
+    pair.hover(hover(7.5), 1, 1000);
+    pair.press_and_tick(pair.server.suggest(), 1030);
+    pair.press_and_tick(pair.server.suggest(), 1060);
+    // 重啟後的 server 從 0 開始：新的推薦一定取代舊的、重送的也重算（decision_core.h），不看 request_id 大小
+    link::ServerLink restarted(kServerSession + 1);
+    const link::ServerLink::Request again = restarted.suggest();
+    REQUIRE(again.request_id == 0);
+    pair.press_and_tick(again, 1090);
+
+    const std::vector<link::DropSuggestion> results = pair.received<link::DropSuggestion>();
+    REQUIRE(results.size() == 3);
+    CHECK(results[2].request_id == 0);
+    CHECK(results[2].request_session_id == kServerSession + 1);
+}

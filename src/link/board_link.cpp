@@ -92,23 +92,16 @@ void BoardLink::FeedRequest::operator()(const SuggestRequest& request) const {
     link.send_results(link.core_.on_suggest_request(request, now), to_server);
 }
 
-// 核心只接受比等待中的確認大的 request_id；等待中的已經該回時先回它，新的接著等（decision_core.h）
+// 先讓時間前進到收到請求的那一刻：等待中的確認該回的在這裡回（帶它自己的 session）。之後同一刻核心只照
+// request_id 決定收不收：沒有等待中的、或比它大才取代，相同或比較小的不理（decision_core.h），
+// 這次回的確認結果一定是新的這個的（資料過期馬上回）。不先前進的話，等待中的可能在 on_check_request 裡、
+// 核心已經不理新的之後才收滿，新的只回了 ack，link 也猜錯核心等的是哪個（review R2-A1）
 void BoardLink::FeedRequest::operator()(const CheckRequest& request) const {
-    const Asked prior = link.check_;
-    const bool waiting = link.check_waiting_;
-    const Results results = link.core_.on_check_request(request, now);
-    const bool prior_answered = waiting && results.drop_check && results.drop_check->request_id == prior.request_id;
-    const bool accepted = prior_answered || !waiting || request.request_id > prior.request_id;
-    // 這次回的確認結果是舊的就照 check_ 送出後才換成新的；是新的（資料過期馬上回）就先換
-    if (accepted && !prior_answered) {
-        link.check_ = {request.request_id, session_id};
-        link.check_waiting_ = true;
+    link.send_results(link.core_.on_tick(now), to_server);
+    if (!link.check_ || request.request_id > link.check_->request_id) {
+        link.check_ = Asked{request.request_id, session_id};
     }
-    link.send_results(results, to_server);
-    if (prior_answered) {
-        link.check_ = {request.request_id, session_id};
-        link.check_waiting_ = true;
-    }
+    link.send_results(link.core_.on_check_request(request, now), to_server);
 }
 
 // server 收到結果的 ack：用來停止重送結果（§9.1），重送在 M2 06
@@ -128,9 +121,10 @@ void BoardLink::send_results(const Results& results, std::vector<Datagram>& to_s
                                                   s->point, s->reason, s->counts}));
     }
     if (const std::optional<dev_board::DropCheck>& c = results.drop_check) {
-        to_server.push_back(
-            encode(DropCheck{c->request_id, check_.session_id, c->frame_timestamp, c->ok, c->reason, c->counts}));
-        check_waiting_ = false;
+        // 核心只會回等待中的確認，check_ 一定有值
+        to_server.push_back(encode(
+            DropCheck{c->request_id, check_.value().session_id, c->frame_timestamp, c->ok, c->reason, c->counts}));
+        check_.reset();
     }
 }
 

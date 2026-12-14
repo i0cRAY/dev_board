@@ -1,23 +1,53 @@
 #!/bin/bash
+# 把 overlay 輸出的 PPM 加上文字、轉成 PNG：$1 是 overlay 的輸出目錄（map/ depth/ legend/）
 set -e
 cd "$1"
-declare -A T=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m、深 0.6 m 的坑" [3-rocks]="散落 6 顆 0.5 m 高的石頭" [4-building]="4 m 高的建築在左邊，離地 9 m" [5-slope-15deg]="15° 斜坡（上限 10°）" [6-invalid-pixels]="中央一塊深度像素無效（0）" [7-pit-noise-yaw]="同一個坑＋2 cm 雜訊、機頭轉 30°、俯仰 3°")
-for n in "${!T[@]}"; do
-  magick $n.ppm -background white \
-   \( -size 1124x40 xc:white -font Noto-Sans-CJK-TC-Medium -pointsize 24 -fill '#222' -gravity west -annotate +4+0 "${T[$n]}" \) +swap -append \
-   \( -size 1124x36 xc:white -font Noto-Sans-CJK-TC -pointsize 19 -fill '#444' -gravity west -annotate +4+0 "$(cat $n.txt)" \) -append \
-   -bordercolor white -border 12 $n.png
+font=Noto-Sans-CJK-TC
+bold=Noto-Sans-CJK-TC-Bold
+
+# 白字加黑邊，深淺底圖上都看得到。用法：label <輸入> <輸出> <位置> <文字> [<位置> <文字>]…
+label() {
+  local in=$1 out=$2 args=()
+  shift 2
+  while [ $# -gt 0 ]; do
+    args+=(-stroke '#141414' -strokewidth 5 -annotate "$1" "$2" -stroke none -annotate "$1" "$2")
+    shift 2
+  done
+  magick "$in" -font $bold -pointsize 26 -fill white "${args[@]}" "$out"
+}
+
+for f in map/*.ppm; do
+  h=$(magick identify -format %h "$f")
+  label "$f" "${f%.ppm}.png" +60+50 機頭 +24+$((h - 44)) '2 m'
 done
-magick -size 1148x56 xc:white -font Noto-Sans-CJK-TC -pointsize 17 \
- -fill '#2ea043' -draw 'rectangle 12,18 32,38' -fill '#222' -annotate +40+34 'ok 合格' \
- -fill '#d64541' -draw 'rectangle 130,18 150,38' -fill '#222' -annotate +158+34 'terrain 地形不合格' \
- -fill '#8c8c8c' -draw 'rectangle 320,18 340,38' -fill '#222' -annotate +348+34 'invalid_depth' \
- -fill '#8957e5' -draw 'rectangle 480,18 500,38' -fill '#222' -annotate +508+34 'too_high（> 8 m）' \
- -fill '#1e1e24' -draw 'rectangle 680,18 700,38' -fill '#222' -annotate +708+34 '看不到（沒有深度點）' \
- -stroke '#ffd600' -strokewidth 3 -fill none -draw 'circle 905,28 915,28' -stroke none -fill '#222' -annotate +925+34 '推薦點' \
- -fill '#ff8c00' -draw 'rectangle 1010,18 1030,38' -fill '#222' -annotate +1038+34 '無效像素' legend.png
-magick -size 1148x64 xc:white -font Noto-Sans-CJK-TC -pointsize 16 -fill '#555' \
- -annotate +12+24 '左：降採樣後的深度 160×120（越亮越近，上方是機頭）　右：由上往下看的搜尋位置（每格 0.25 m，＋ 是機身正下方，範圍 ±8 m）' \
- -annotate +12+50 '合成深度（src/synthetic）餵進判斷核心 DecisionCore，按一次「推薦」的結果' note.png
-for n in "${!T[@]}"; do magick $n.png legend.png -append $n.png; done
-magick note.png 1-flat.png 2-pit.png 3-rocks.png 4-building.png 5-slope-15deg.png 6-invalid-pixels.png 7-pit-noise-yaw.png -background white -append overview.png
+for f in depth/*.ppm; do
+  label "$f" "${f%.ppm}.png" +60+50 機頭
+done
+
+# 圖例：每一項是色塊＋文字，兩列分別是判斷地圖和深度圖
+cd legend
+text() { magick -background white -font $font -pointsize 28 -fill '#222' label:"$1" "$2"; }
+gap() { magick -size ${1}x10 xc:white "$2"; }
+gap 12 g12.png
+gap 44 g44.png
+item() {  # item <色塊> <右邊的文字> [左邊的文字]
+  local parts=()
+  if [ -n "$3" ]; then text "$3" "l-$1.png"; parts+=("l-$1.png" g12.png); fi
+  text "$2" "r-$1.png"
+  magick -background white "${parts[@]}" "$1.ppm" g12.png "r-$1.png" g44.png -gravity center +append "item-$1.png"
+}
+title() { magick -background white -font $bold -pointsize 28 -fill '#222' label:"$1" -gravity west -extent 150x70 "$2"; }
+item ok 可投
+item bad 不可投
+item invalid 深度量不到
+item block 凸起（石頭、建築）
+item pit 坑
+item height 高 '地面高度　低'
+item depth 近 遠
+item no_depth 量不到的像素
+item point 推薦點（兩張都有）
+title 判斷地圖 t-map.png
+title 深度圖 t-depth.png
+magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-block.png item-pit.png item-height.png -gravity center +append row-map.png
+magick -background white t-depth.png item-depth.png item-no_depth.png item-point.png -gravity center +append row-depth.png
+magick -background white row-map.png row-depth.png -gravity west -append -bordercolor white -border 16 ../legend.png

@@ -51,3 +51,15 @@ title 深度圖 t-depth.png
 magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-block.png item-pit.png item-height.png -gravity center +append row-map.png
 magick -background white t-depth.png item-depth.png item-no_depth.png item-point.png -gravity center +append row-depth.png
 magick -background white row-map.png row-depth.png -gravity west -append -bordercolor white -border 16 ../legend.png
+
+# 合併版：左深度圖、右判斷地圖，上面各一行標題，下面是圖例；一張圖自己就看得懂
+cd ..
+mkdir -p combined
+magick -background white -font $bold -pointsize 30 -fill '#222' label:深度圖 -gravity west -extent 960x56 h-depth.png
+for f in map/*.png; do
+  n=$(basename "$f")
+  w=$(magick identify -format %w "$f")
+  magick -background white -font $bold -pointsize 30 -fill '#222' label:判斷地圖 -gravity west -extent ${w}x56 h-map.png
+  magick -background white \( h-depth.png "depth/$n" -append \) \( -size 24x10 xc:white \) \( h-map.png "$f" -append \) +append \
+    legend.png -gravity center -append -bordercolor white -border 24 "combined/$n"
+done

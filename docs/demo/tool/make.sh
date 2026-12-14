@@ -13,8 +13,9 @@ mkdir -p "$work/map" "$work/depth" "$work/legend"
 "$work/overlay" config/dev_board.json "$work"
 bash docs/demo/tool/compose.sh "$work"
 # 去掉 PNG 裡的建立時間，重跑時沒改東西就不會有 diff
-magick mogrify -strip -define png:exclude-chunk=date,time "$work"/map/*.png "$work"/depth/*.png "$work/legend.png"
-mkdir -p docs/demo/map docs/demo/depth
+magick mogrify -strip -define png:exclude-chunk=date,time "$work"/map/*.png "$work"/depth/*.png "$work"/combined/*.png "$work/legend.png"
+mkdir -p docs/demo/map docs/demo/depth docs/demo/combined
+cp "$work"/combined/*.png docs/demo/combined/
 cp "$work"/map/*.png docs/demo/map/
 cp "$work"/depth/*.png docs/demo/depth/
 cp "$work/legend.png" docs/demo/

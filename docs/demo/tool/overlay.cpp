@@ -1,5 +1,5 @@
 // 展示用：合成深度餵進 DecisionCore 按一次推薦，每個場景畫兩張 PPM（文字由 compose.sh 加）：
-//   map/<場景>.ppm   由上往下看的地圖，機頭朝上：地面高度灰階＋可投／不可投半透明＋障礙物外框＋推薦點
+//   map/<場景>.ppm   由上往下看的地圖，機頭朝上：離相機距離的灰階＋可投／不可投半透明＋障礙物外框＋推薦點
 //   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃圈是推薦點
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
 // 只用公開介面（DecisionCore、Config）和 synthetic；地面高度直接用場景的幾何算，不做相機投影。
@@ -30,9 +30,6 @@ constexpr double kDegree = 3.14159265358979323846 / 180.0;
 constexpr int kHeightPx = 720;  // 兩張圖的高度，投影片並排時一樣高
 constexpr int kDepthScale = kHeightPx / 120;
 constexpr int kMarginCells = 2;  // 裁切時看得到的範圍外再留幾格
-// 地面高度色階（公尺，世界 up）：涵蓋 4 m 的建築和 15° 斜坡在裁切範圍內的高低
-constexpr double kHeightLoM = -2.5;
-constexpr double kHeightHiM = 4.5;
 
 struct Rgb {
     std::uint8_t r, g, b;
@@ -79,16 +76,29 @@ Rgb mix(Rgb a, Rgb b, double t) {
     return {f(a.r, b.r), f(a.g, b.g), f(a.b, b.b)};
 }
 
-// 地面高度 → 灰階，越高越亮
-int ground_gray(double up_m) {
-    const double t = std::clamp((up_m - kHeightLoM) / (kHeightHiM - kHeightLoM), 0.0, 1.0);
-    return static_cast<int>(std::lround(50 + 190 * t));
+constexpr int kNearGray = 240, kFarGray = 40;
+
+// 離相機的距離 → 灰階，越近越亮。深度圖和地圖用同一個範圍（該場景深度幀裡最近～最遠），
+// 同一塊地面在兩張圖上一樣亮
+struct Shade {
+    double near_m, far_m;
+    int operator()(double z_m) const {
+        const double t = far_m > near_m ? std::clamp((far_m - z_m) / (far_m - near_m), 0.0, 1.0) : 0.5;
+        return static_cast<int>(std::lround(kFarGray + (kNearGray - kFarGray) * t));
+    }
+};
+
+Shade shade_of(const std::vector<std::uint16_t>& depth_mm) {
+    std::uint16_t lo = 65535, hi = 0;
+    for (std::uint16_t d : depth_mm)
+        if (d != 0) lo = std::min(lo, d), hi = std::max(hi, d);
+    return {lo / 1000.0, hi / 1000.0};
 }
 
 // 疊色前先把底圖壓到窄的亮度範圍，屋頂這種亮的地方疊出來的綠／紅才會跟圖例一樣深，
 // 又留一點起伏讓斜坡看得出來
 Rgb tint(int ground, Rgb color) {
-    return mix(gray(90 + (ground - 50) * 25 / 190), color, 0.55);
+    return mix(gray(90 + (ground - kFarGray) * 25 / (kNearGray - kFarGray)), color, 0.55);
 }
 
 // 斜線：深度量不到的位置
@@ -179,13 +189,24 @@ double ground_up_m(const Scene& sc, double n, double e) {
     return sc.rise_per_north * n + sc.rise_per_east * e + rel;
 }
 
-std::vector<int> terrain_gray(const MapFrame& f, const Demo& demo) {
+// 跟深度幀一樣的 z 距離：地面點到相機、投影在光軸上（光軸是機身 +z，§5；t_cam 是 0）。
+// 機身有俯仰時，平地在深度圖上也有漸層，地圖照樣畫才對得起來
+double camera_z_m(const Pose& pose, double n, double e, double down) {
+    const double cr = std::cos(pose.roll), sr = std::sin(pose.roll);
+    const double cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+    const double cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+    // 機身 → NED 旋轉矩陣（ZYX）的第三欄，也就是機身 +z 在 NED 的方向
+    const double an = cy * sp * cr + sy * sr, ae = sy * sp * cr - cy * sr, ad = cp * cr;
+    return (n - pose.north_m) * an + (e - pose.east_m) * ae + (down - pose.down_m) * ad;
+}
+
+std::vector<int> terrain_gray(const MapFrame& f, const Demo& demo, const Shade& shade) {
     std::vector<int> g(static_cast<std::size_t>(f.w * f.h));
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             double n, e;
             to_world(demo.pose, f.forward_m(y), f.right_m(x), n, e);
-            g[static_cast<std::size_t>(y * f.w + x)] = ground_gray(ground_up_m(demo.scene, n, e));
+            g[static_cast<std::size_t>(y * f.w + x)] = shade(camera_z_m(demo.pose, n, e, -ground_up_m(demo.scene, n, e)));
         }
     return g;
 }
@@ -242,7 +263,7 @@ void scale_bar(Image& img, const MapFrame& f) {
 
 Image render_map(const MapFrame& f, const Run& r) {
     Image img(f.w, f.h, kWhite);
-    const std::vector<int> ground = terrain_gray(f, *r.demo);
+    const std::vector<int> ground = terrain_gray(f, *r.demo, shade_of(r.depth));
     const std::vector<const PlaceCheck*> place = place_lookup(f, r.suggestion);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
@@ -268,17 +289,11 @@ Image render_depth(const Config& config, const Run& r) {
     const int dw = config.camera.depth.width;
     const int dh = config.camera.depth.height;
     Image img(dw * kDepthScale, dh * kDepthScale, kWhite);
-    std::uint16_t lo = 65535, hi = 0;
-    for (std::uint16_t d : r.depth)
-        if (d != 0) lo = std::min(lo, d), hi = std::max(hi, d);
+    const Shade shade = shade_of(r.depth);
     for (int v = 0; v < dh; ++v)
         for (int u = 0; u < dw; ++u) {
             const std::uint16_t d = r.depth[static_cast<std::size_t>(v * dw + u)];
-            Rgb c = kOrange;
-            if (d != 0) {
-                const double t = hi > lo ? double(hi - d) / double(hi - lo) : 0.5;  // 越近越亮
-                c = gray(static_cast<int>(std::lround(40 + 200 * t)));
-            }
+            const Rgb c = d == 0 ? kOrange : gray(shade(d / 1000.0));
             img.rect(u * kDepthScale, v * kDepthScale, kDepthScale, kDepthScale, c);
         }
     if (r.suggestion.point) {
@@ -305,7 +320,7 @@ MapFrame common_frame(const Config& config, const std::vector<Run>& runs) {
 
 void save_legend(const std::string& dir) {
     constexpr int kSwatch = 48;
-    const int ground = ground_gray(0.0);
+    const int ground = (kNearGray + kFarGray) / 2;
     Image ok(kSwatch, kSwatch, tint(ground, kGreen));
     ok.save(dir + "/ok.ppm");
     Image bad(kSwatch, kSwatch, tint(ground, kRed));
@@ -327,12 +342,9 @@ void save_legend(const std::string& dir) {
     Image point(64, 64, kWhite);
     mark_point(point, 32, 32);
     point.save(dir + "/point.ppm");
-    Image height(240, kSwatch, kWhite), depth(240, kSwatch, kWhite);
-    for (int x = 0; x < 240; ++x) {
-        height.rect(x, 0, 1, kSwatch, gray(ground_gray(kHeightLoM + (kHeightHiM - kHeightLoM) * x / 239.0)));
-        depth.rect(x, 0, 1, kSwatch, gray(static_cast<int>(std::lround(40 + 200 * x / 239.0))));
-    }
-    height.save(dir + "/height.ppm");
+    Image depth(240, kSwatch, kWhite);
+    for (int x = 0; x < 240; ++x)
+        depth.rect(x, 0, 1, kSwatch, gray(static_cast<int>(std::lround(kFarGray + (kNearGray - kFarGray) * x / 239.0))));
     depth.save(dir + "/depth.ppm");
     Image orange(kSwatch, kSwatch, kOrange);
     orange.save(dir + "/no_depth.ppm");

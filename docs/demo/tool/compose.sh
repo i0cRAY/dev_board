@@ -24,7 +24,7 @@ for f in depth/*.ppm; do
   label "$f" "${f%.ppm}.png" +60+50 機頭
 done
 
-# 圖例：每一項是色塊＋文字，兩列分別是判斷地圖和深度圖
+# 圖例：每一項是色塊＋文字，分三列：判斷地圖、深度圖、兩張都有的
 cd legend
 text() { magick -background white -font $font -pointsize 28 -fill '#222' label:"$1" "$2"; }
 gap() { magick -size ${1}x10 xc:white "$2"; }
@@ -42,15 +42,16 @@ item bad 不可投
 item invalid 深度量不到
 item block 凸起（石頭、建築）
 item pit 坑
-item height 高 '地面高度　低'
-item depth 近 遠
 item no_depth 量不到的像素
-item point 推薦點（兩張都有）
+item depth 近 '離相機　遠'
+item point 推薦點
 title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
-magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-block.png item-pit.png item-height.png -gravity center +append row-map.png
-magick -background white t-depth.png item-depth.png item-no_depth.png item-point.png -gravity center +append row-depth.png
-magick -background white row-map.png row-depth.png -gravity west -append -bordercolor white -border 16 ../legend.png
+title 兩張都有 t-both.png
+magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-block.png item-pit.png -gravity center +append row-map.png
+magick -background white t-depth.png item-no_depth.png -gravity center +append row-depth.png
+magick -background white t-both.png item-depth.png item-point.png -gravity center +append row-both.png
+magick -background white row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
 
 # 合併版：左深度圖、右判斷地圖，上面各一行標題，下面是圖例；一張圖自己就看得懂
 cd ..

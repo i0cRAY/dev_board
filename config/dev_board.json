@@ -1,5 +1,5 @@
 // 開發板設定。參數說明見 dev_board_spec.md §11。
-// 「暫定」的數字等 Gazebo 實驗或各組回答後再改（roadmap.md M4、discussion.md）。
+// 「暫定」的數字等各組回答後再改（discussion.md）。§11 要做實驗的參數 2026-12-14 決定不做實驗，用現在的值。
 {
   "network": {
     "depth_host": "127.0.0.1",   // 暫定，A5
@@ -23,14 +23,14 @@
   },
   "zone": {
     "width_m": 1.0,              // 暫定，A1；啟動時進位到 2s 的倍數
-    "landing_offset_m": 0.5,     // 落地偏移，暫定，§14 的基準；啟動時進位到 s 的倍數再多一格，就是外圈寬 r
+    "landing_offset_m": 0.5,     // 落地偏移，§14 的基準；啟動時進位到 s 的倍數再多一格，就是外圈寬 r
     "box_short_side_m": 0.4      // 暫定，A1
   },
   "evaluate": {
     "hole_depth_m": 0.4,
-    "max_slope_deg": 10.0,       // 暫定
-    "max_roughness_m": 0.1,      // 暫定，§12 小模擬用的值
-    "depth_noise_m": 0.0,        // 暫定，G7；要量降採樣後的深度
+    "max_slope_deg": 10.0,
+    "max_roughness_m": 0.1,      // §12 小模擬用的值
+    "depth_noise_m": 0.0,        // σz：不扣雜訊（§11）
     "max_zone_invalid_ratio": 0.1,
     "max_cell_invalid_ratio": 0.5,
     "min_points_per_cell": 3,
@@ -48,8 +48,8 @@
     "exclude_expire_ms": 300000  // 暫定
   },
   "drop_check": {
-    "drop_max_height_m": 5.0,    // 暫定
-    "max_speed_mps": 0.3,        // 暫定
+    "drop_max_height_m": 5.0,
+    "max_speed_mps": 0.3,
     "frames": 10,
     "min_pass": 8,
     "max_wait_ms": 1500

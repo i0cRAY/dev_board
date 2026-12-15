@@ -21,5 +21,8 @@ cp "$work"/depth/*.png docs/demo/depth/
 cp "$work/legend.png" docs/demo/
 mkdir -p docs/demo/animation
 cp "$work/anim/2-pit.gif" docs/demo/animation/
-# 除錯用：DEMO_KEEP 有值時把中間檔留下來
-if [ -n "$DEMO_KEEP" ]; then rm -rf "$DEMO_KEEP"; cp -r "$work" "$DEMO_KEEP"; fi
+# 除錯用：DEMO_KEEP 有值時把中間檔複製過去。路徑要還不存在，不會刪掉任何東西
+if [ -n "$DEMO_KEEP" ]; then
+  if [ -e "$DEMO_KEEP" ]; then echo "DEMO_KEEP=$DEMO_KEEP 已經存在，換一個還不存在的路徑" >&2; exit 1; fi
+  cp -r "$work" "$DEMO_KEEP"
+fi

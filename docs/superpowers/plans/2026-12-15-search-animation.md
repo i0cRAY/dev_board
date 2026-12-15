@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 `docs/demo/` 加一支 2-pit 場景的推薦搜尋動畫（MP4＋GIF），給投影片自動播放。
+**Goal:** 在 `docs/demo/` 加一支 2-pit 場景、約 30 秒的推薦搜尋動畫 GIF，給投影片自動播放。
 
-**Architecture:** `docs/demo/tool/overlay.cpp` 的判斷地圖改成可以只畫一部分搜尋位置、把一些位置變淡、選擇性畫框和推薦點；用它產生不重複的影格（PPM）和 ffmpeg concat 清單（每張圖停多久）、字幕清單。`compose.sh` 加字幕，`make.sh` 用 ffmpeg 接成 MP4 和 GIF。
+**Architecture:** `docs/demo/tool/overlay.cpp` 的判斷地圖改成可以只畫一部分搜尋位置、把一些位置變淡、選擇性畫框和推薦點；用它產生不重複的影格（PPM）、每張的停留時間和字幕清單。`compose.sh` 加字幕，再用 ImageMagick 依各張的停留時間組成 GIF。
 
-**Tech Stack:** C++17（g++，同 `make.sh` 的旗標）、ImageMagick、ffmpeg 7。
+**Tech Stack:** C++17（g++，同 `make.sh` 的旗標）、ImageMagick。
 
 **Spec:** `docs/superpowers/specs/2026-12-15-search-animation-design.md`
 
@@ -14,7 +14,7 @@
 
 - 每格顏色和推薦點一律用 `DecisionCore` 的輸出（`DropSuggestion.places`、`point`），工具只照 §8.4 重算 margin 來演出選點，不自己判斷地形
 - 畫面跟現有判斷地圖一樣：960×720、同樣的綠／紅／斜線／格線／黃框／黃點
-- 長度 15～20 秒；文字繁體中文，白字黑邊（同 `compose.sh` 的 `label`）
+- 長度約 30 秒（25～35）；文字繁體中文，白字黑邊（同 `compose.sh` 的 `label`）
 - 編譯不能有警告：`-Wall -Wextra -Wpedantic -Wshadow`（D-3）
 - 工具不在 CMake 和 CI 裡（README 已寫），驗證用重新產生＋比對＋看影格
 - 只改文件和展示工具：直接 commit 到 main（使用者的習慣）
@@ -25,7 +25,7 @@
 - 工具重算的選點跟核心不同（例如平手的順序）：執行時比對，不同就 `return 1` 並印出兩者（Task 2 Step 2）
 - 推薦失敗的場景（5-slope 沒有 `point`）不能拿來做動畫：動畫只做 2-pit，找不到 `point` 時印錯誤並 `return 1`（Task 2 Step 2）
 - 影格數爆量：搜尋位置約 1,500 個，不能每個位置一張圖；影格總數 ≤ 250（Task 2 Step 4 檢查）
-- GIF 檔案太大放不進投影片：GIF ≤ 15 MB，否則降成 12 fps 或縮成 720 寬（Task 3 Step 3 檢查）
+- GIF 檔案太大放不進投影片：GIF ≤ 15 MB，否則縮成 720 寬（Task 3 Step 3 檢查）
 
 ---
 
@@ -78,8 +78,7 @@ git commit -m "docs(demo): 判斷地圖可以只畫一部分搜尋位置（給�
 - Consumes: Task 1 的 `MapView`、`render_map`、`center_of`
 - Produces（給 Task 3 的檔案格式，都在 `<out_dir>/anim/`）：
   - `f0000.ppm`…：不重複的影格
-  - `list.txt`：ffmpeg concat 格式，每張 `file 'fNNNN.png'` ＋ `duration <秒>`，最後一張重複一次（concat 的規定）。檔名寫 `.png`：Task 3 會把 PPM 加字之後轉成 PNG
-  - `captions.txt`：每行 `fNNNN<TAB>字幕`，沒有字幕的影格不列
+  - `frames.txt`：每行 `fNNNN<TAB>停留時間（1/100 秒，GIF 的單位）<TAB>字幕`，依播放順序；沒有字幕時第三欄空白
 
 - [ ] **Step 1: 實作 `std::vector<int> margins(const DropSuggestion& s, int rings)`**
 
@@ -93,9 +92,9 @@ git commit -m "docs(demo): 判斷地圖可以只畫一部分搜尋位置（給�
 
 分鏡照 spec。時間表（秒）由實作決定，條件：
 
-- 滑框：前 10 個位置每個一張、各 0.4 秒；之後每張推進的位置數逐漸加倍，滑框總長約 8 秒。每張都 `box = 最新判完的位置`
-- 暫停說明：挑「離坑最近的紅格」（`reason == terrain` 且離 (0,0) 最近）和推薦點旁邊的一個綠格，各一張 2 秒，字幕分別是 `框碰到坑 → 不合格`、`框裡都正常 → 合格`
-- 選點：一張把 margin 不滿分（< `(2·rings+1)²`）的合格位置變淡，字幕 `周圍也要合格`，2 秒；一張只留 `ranking` 前 1 名不淡、`box` 在它上面，字幕 `選離正下方最近的`，1.5 秒；最後一張 `show_point = true`、字幕 `推薦點`，2.5 秒
+- 滑框：前 10 個位置每個一張、各 0.6 秒；之後每張推進的位置數逐漸變多，滑框總長約 15 秒。每張都 `box = 最新判完的位置`
+- 暫停說明：挑「離坑最近的紅格」（`reason == terrain` 且離 (0,0) 最近）和推薦點旁邊的一個綠格，各一張 3 秒，字幕分別是 `框碰到坑 → 不合格`、`框裡都正常 → 合格`
+- 選點：一張把 margin 不滿分（< `(2·rings+1)²`）的合格位置變淡，字幕 `周圍也要合格`，3 秒；一張只留 `ranking` 前 1 名不淡、`box` 在它上面，字幕 `選離正下方最近的`，3 秒；最後一張 `show_point = true`、字幕 `推薦點`，3 秒
 - 其他影格 `show_point = false`
 
 `main` 在現有輸出之後對 2-pit 呼叫它（`out + "/anim"`）。`make.sh` 的 `mkdir -p` 加上 `"$work/anim"`。
@@ -103,7 +102,7 @@ git commit -m "docs(demo): 判斷地圖可以只畫一部分搜尋位置（給�
 - [ ] **Step 4: 檢查影格**
 
 Run: `DEMO_KEEP=<scratchpad>/work bash docs/demo/tool/make.sh`（make.sh 在這個 Task 加上：`DEMO_KEEP` 有值時，結束前把 `$work` 複製過去，方便看中間檔）
-Expected: 沒有警告；`ls anim/*.ppm | wc -l` ≤ 250；`list.txt` 的 duration 加總 15～20；打開第 1 張、暫停的 2 張、最後 1 張看：框在正確的格子、最後一張的黃點跟 `map/2-pit.png` 同一格
+Expected: 沒有警告；`ls anim/*.ppm | wc -l` ≤ 250；`frames.txt` 的停留時間加總 2500～3500；打開第 1 張、暫停的 2 張、最後 1 張看：框在正確的格子、最後一張的黃點跟 `map/2-pit.png` 同一格
 
 - [ ] **Step 5: Commit**
 
@@ -112,33 +111,28 @@ git add docs/demo/tool/overlay.cpp docs/demo/tool/make.sh
 git commit -m "docs(demo): 產生推薦搜尋動畫的影格和時間表"
 ```
 
-### Task 3: 字幕、接成影片、README
+### Task 3: 字幕、組成 GIF、README
 
 **Files:**
 - Modify: `docs/demo/tool/compose.sh`、`docs/demo/tool/make.sh`、`docs/demo/README.md`
-- Create: `docs/demo/animation/2-pit.mp4`、`docs/demo/animation/2-pit.gif`（產生的）
+- Create: `docs/demo/animation/2-pit.gif`（產生的）
 
 - [ ] **Step 1: `compose.sh` 處理 `anim/`**
 
-每張 `anim/fNNNN.ppm`：左上加「機頭」（同地圖），下方接一條 960×80 白底，置中放 `captions.txt` 裡的字幕（沒有就空白），字型同合併版的場景說明（`$bold`、30pt、`#222`）。輸出 `anim/fNNNN.png`。
+每張 `anim/fNNNN.ppm`：左上加「機頭」（同地圖），下方接一條 960×80 白底，置中放 `frames.txt` 第三欄的字幕（沒有就空白），字型同合併版的場景說明（`$bold`、30pt、`#222`）。輸出 `anim/fNNNN.png`。
 
-- [ ] **Step 2: `make.sh` 接成影片**
+- [ ] **Step 2: 組成 GIF**
 
-```bash
-ffmpeg -y -loglevel error -f concat -safe 0 -i "$work/anim/list.txt" -vf fps=25,format=yuv420p -c:v libx264 -crf 20 "$work/anim/2-pit.mp4"
-ffmpeg -y -loglevel error -f concat -safe 0 -i "$work/anim/list.txt" -vf "fps=15,split[a][b];[a]palettegen[p];[b][p]paletteuse" "$work/anim/2-pit.gif"
-```
+`compose.sh` 依 `frames.txt` 的順序組成 GIF：`magick -loop 0` 後面每張接 `-delay <停留時間> fNNNN.png`，再 `-layers Optimize` 輸出 `anim/2-pit.gif`（不重複的影格各只存一次，停留時間由 GIF 本身記錄）。`make.sh` 複製到 `docs/demo/animation/`，並照現有做法 strip 掉時間戳記。
 
-複製到 `docs/demo/animation/`。
+- [ ] **Step 3: 檢查 GIF**
 
-- [ ] **Step 3: 檢查影片**
-
-Run: `bash docs/demo/tool/make.sh && ffprobe -v error -show_entries format=duration -of csv=p=0 docs/demo/animation/2-pit.mp4 && ls -l docs/demo/animation/`
-Expected: 長度 15～20 秒；GIF ≤ 15 MB；用 `ffmpeg -ss <秒> -frames:v 1` 抽 3 張（滑框中、暫停、結尾）看字幕和畫面
+Run: `bash docs/demo/tool/make.sh && magick identify -format '%T\n' docs/demo/animation/2-pit.gif | awk '{s+=$1} END {print s/100}' && ls -l docs/demo/animation/`
+Expected: 長度 25～35 秒；GIF ≤ 15 MB；用 `magick 'docs/demo/animation/2-pit.gif[N]' -coalesce` 抽 3 張（滑框中、暫停、結尾）看字幕和畫面
 
 - [ ] **Step 4: README 補一段**
 
-在 `combined/` 那段後面加：`animation/2-pit.mp4`（另有 GIF）是 2-pit 的搜尋過程，三段（滑框、說明紅綠、選點），給投影片自動播放；顏色和推薦點都是核心的輸出，選點的演出照 §8.4 重算 margin，跟核心比對過。
+在 `combined/` 那段後面加：`animation/2-pit.gif` 是 2-pit 的搜尋過程（約 30 秒），三段（滑框、說明紅綠、選點），給投影片自動播放；顏色和推薦點都是核心的輸出，選點的演出照 §8.4 重算 margin，跟核心比對過。
 
 - [ ] **Step 5: 確認現有圖沒變，Commit**
 

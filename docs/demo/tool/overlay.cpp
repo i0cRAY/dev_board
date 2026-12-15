@@ -1,14 +1,17 @@
 // 展示用：合成深度餵進 DecisionCore 按一次推薦，每個場景畫兩張 PPM（文字由 compose.sh 加）：
-//   map/<場景>.ppm   由上往下看的地圖，機頭朝上：離相機距離的灰階＋可投／不可投半透明＋障礙物外框＋推薦點
+//   map/<場景>.ppm   由上往下看的地圖，機頭朝上，範圍剛好框住相機看到的地面：離相機距離的灰階＋可投／不可投半透明＋
+//                    障礙物外框＋推薦點；框裡相機沒拍到的角落留白
 //   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃圈是推薦點
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
-// 只用公開介面（DecisionCore、Config）和 synthetic；地面高度直接用場景的幾何算，不做相機投影。
+// 只用公開介面（DecisionCore、Config）和 synthetic；地面高度直接用場景的幾何算。
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,9 +30,7 @@ using synthetic::Scene;
 namespace {
 
 constexpr double kDegree = 3.14159265358979323846 / 180.0;
-constexpr int kHeightPx = 720;  // 兩張圖的高度，投影片並排時一樣高
-constexpr int kDepthScale = kHeightPx / 120;
-constexpr int kMarginCells = 2;  // 裁切時看得到的範圍外再留幾格
+constexpr int kDepthScale = 6;  // 深度圖 160×120 放大成 960×720，地圖也畫成同樣大小
 
 struct Rgb {
     std::uint8_t r, g, b;
@@ -157,19 +158,17 @@ Run run(const Config& config, const Demo& demo) {
     return r;
 }
 
-// 地圖的像素 ↔ 機身水平座標（forward 往機頭、right 往右，公尺）；中心是機身正下方
+// 地圖的像素 ↔ 機身水平座標（forward 往機頭、right 往右，公尺；原點是機身正下方）。
+// 範圍是相機看到的地面的外接矩形，放大到跟深度圖一樣的像素大小，兩軸同比例
 struct MapFrame {
     double cell_m;
-    int forward_cells, right_cells;  // 裁切範圍：±幾格
+    double forward0_m, right0_m;  // 地圖中心
     double px_per_m;
     int w, h;
-    MapFrame(double s, int f, int r)
-        : cell_m(s), forward_cells(f), right_cells(r), px_per_m(kHeightPx / ((2 * f + 1) * s)),
-          w(static_cast<int>(std::lround((2 * r + 1) * s * px_per_m))), h(kHeightPx) {}
-    double forward_m(int y) const { return (h / 2.0 - (y + 0.5)) / px_per_m; }
-    double right_m(int x) const { return ((x + 0.5) - w / 2.0) / px_per_m; }
-    double x_of(double right) const { return w / 2.0 + right * px_per_m; }
-    double y_of(double forward) const { return h / 2.0 - forward * px_per_m; }
+    double forward_m(int y) const { return forward0_m + (h / 2.0 - (y + 0.5)) / px_per_m; }
+    double right_m(int x) const { return right0_m + ((x + 0.5) - w / 2.0) / px_per_m; }
+    double x_of(double right) const { return w / 2.0 + (right - right0_m) * px_per_m; }
+    double y_of(double forward) const { return h / 2.0 - (forward - forward0_m) * px_per_m; }
 };
 
 bool inside(const Footprint& f, double n, double e) {
@@ -192,43 +191,88 @@ double ground_up_m(const Scene& sc, double n, double e) {
     return sc.rise_per_north * n + sc.rise_per_east * e + rel;
 }
 
-// 跟深度幀一樣的 z 距離：地面點到相機、投影在光軸上（光軸是機身 +z，§5；t_cam 是 0）。
-// 機身有俯仰時，平地在深度圖上也有漸層，地圖照樣畫才對得起來
-double camera_z_m(const Pose& pose, double n, double e, double down) {
+using Vec3 = std::array<double, 3>;
+
+// 世界 NED 的向量 → 機身 FRD：synthetic 用的 Rz(yaw)·Ry(pitch)·Rx(roll) 倒過來做
+Vec3 to_body(const Pose& pose, const Vec3& ned) {
     const double cr = std::cos(pose.roll), sr = std::sin(pose.roll);
     const double cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
     const double cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
-    // 機身 → NED 旋轉矩陣（ZYX）的第三欄，也就是機身 +z 在 NED 的方向
-    const double an = cy * sp * cr + sy * sr, ae = sy * sp * cr - cy * sr, ad = cp * cr;
-    return (n - pose.north_m) * an + (e - pose.east_m) * ae + (down - pose.down_m) * ad;
+    const double f = cy * ned[0] + sy * ned[1], y = -sy * ned[0] + cy * ned[1];
+    const double x = cp * f - sp * ned[2], z1 = sp * f + cp * ned[2];
+    return {x, cr * y + sr * z1, -sr * y + cr * z1};
 }
 
-std::vector<int> terrain_gray(const MapFrame& f, const Demo& demo, const Shade& shade) {
-    std::vector<int> g(static_cast<std::size_t>(f.w * f.h));
+// 機身 FRD → 世界 NED
+Vec3 to_ned(const Pose& pose, const Vec3& b) {
+    const double cr = std::cos(pose.roll), sr = std::sin(pose.roll);
+    const double cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+    const double cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+    const double y = cr * b[1] - sr * b[2], z = sr * b[1] + cr * b[2];
+    const double f = cp * b[0] + sp * z, down = cp * z - sp * b[0];
+    return {cy * f - sy * y, sy * f + cy * y, down};
+}
+
+// 地面點在相機裡的位置：z 是跟深度幀一樣的 z 距離（光軸是機身 +z，t_cam 是 0），
+// u、v 是降採樣後深度圖的像素。相機光學座標 (x, y, 1) ↔ 機身 (−y, x, 1)（§5）
+struct CameraPoint {
+    double z_m, u, v;
+};
+
+CameraPoint project(const Pose& pose, const Intrinsics& k, double n, double e, double down) {
+    const Vec3 b = to_body(pose, {n - pose.north_m, e - pose.east_m, down - pose.down_m});
+    return {b[2], k.cx + k.fx * b[1] / b[2], k.cy - k.fy * b[0] / b[2]};
+}
+
+bool in_view(const Intrinsics& k, const CameraPoint& p) {
+    return p.z_m > 0.0 && p.u >= 0.0 && p.v >= 0.0 && p.u < k.width && p.v < k.height;
+}
+
+// 深度圖四個角的射線打到地面（場景的傾斜平面，不管凸起和坑），取外接矩形當地圖範圍。
+// 機身水平時剛好是 4:3，跟深度圖同比例；斜坡、俯仰時是梯形，框裡會有沒拍到的角落
+MapFrame view_frame(const Config& config, const Demo& demo) {
+    const Intrinsics& k = config.camera.depth;
+    const Scene& sc = demo.scene;
+    const Pose& pose = demo.pose;
+    auto up = [&sc](const Vec3& ned) { return -ned[2] - sc.rise_per_north * ned[0] - sc.rise_per_east * ned[1]; };
+    const double up0 = up({pose.north_m, pose.east_m, pose.down_m});
+    double f_lo = 1e9, f_hi = -1e9, r_lo = 1e9, r_hi = -1e9;
+    for (const double u : {0.0, double(k.width)})
+        for (const double v : {0.0, double(k.height)}) {
+            const double x = (u - k.cx) / k.fx, y = (v - k.cy) / k.fy;
+            const Vec3 d = to_ned(pose, {-y, x, 1.0});
+            const double t = -up0 / up(d);  // 地面在相機下方，up(d) < 0
+            const double f = std::cos(pose.yaw) * d[0] * t + std::sin(pose.yaw) * d[1] * t;
+            const double r = -std::sin(pose.yaw) * d[0] * t + std::cos(pose.yaw) * d[1] * t;
+            f_lo = std::min(f_lo, f), f_hi = std::max(f_hi, f), r_lo = std::min(r_lo, r), r_hi = std::max(r_hi, r);
+        }
+    const int w = k.width * kDepthScale, h = k.height * kDepthScale;
+    const double ppm = std::min(w / (r_hi - r_lo), h / (f_hi - f_lo));
+    return {config.grid.cell_size_m, (f_lo + f_hi) / 2, (r_lo + r_hi) / 2, ppm, w, h};
+}
+
+// 每個像素的地面灰階；相機沒拍到的地方是 nullopt
+std::vector<std::optional<int>> terrain_gray(const MapFrame& f, const Intrinsics& k, const Demo& demo, const Shade& shade) {
+    std::vector<std::optional<int>> g(static_cast<std::size_t>(f.w * f.h));
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             double n, e;
             to_world(demo.pose, f.forward_m(y), f.right_m(x), n, e);
-            g[static_cast<std::size_t>(y * f.w + x)] = shade(camera_z_m(demo.pose, n, e, -ground_up_m(demo.scene, n, e)));
+            const CameraPoint p = project(demo.pose, k, n, e, -ground_up_m(demo.scene, n, e));
+            if (in_view(k, p)) g[static_cast<std::size_t>(y * f.w + x)] = shade(p.z_m);
         }
     return g;
 }
 
-// 每個像素落在哪個搜尋位置；nullptr 是沒有判斷（看不到）
+// 每個像素落在哪個搜尋位置；nullptr 是沒有判斷
 std::vector<const PlaceCheck*> place_lookup(const MapFrame& f, const DropSuggestion& s) {
-    const int fw = 2 * f.forward_cells + 1, rw = 2 * f.right_cells + 1;
-    std::vector<const PlaceCheck*> grid(static_cast<std::size_t>(fw * rw), nullptr);
-    for (const PlaceCheck& p : s.places)
-        if (std::abs(p.forward_cells) <= f.forward_cells && std::abs(p.right_cells) <= f.right_cells)
-            grid[static_cast<std::size_t>((p.forward_cells + f.forward_cells) * rw + p.right_cells + f.right_cells)] = &p;
+    std::map<std::pair<long, long>, const PlaceCheck*> by_cell;
+    for (const PlaceCheck& p : s.places) by_cell[{p.forward_cells, p.right_cells}] = &p;
     std::vector<const PlaceCheck*> out(static_cast<std::size_t>(f.w * f.h), nullptr);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
-            const long fc = std::lround(f.forward_m(y) / f.cell_m);
-            const long rc = std::lround(f.right_m(x) / f.cell_m);
-            if (std::abs(fc) > f.forward_cells || std::abs(rc) > f.right_cells) continue;
-            out[static_cast<std::size_t>(y * f.w + x)] =
-                grid[static_cast<std::size_t>((fc + f.forward_cells) * rw + rc + f.right_cells)];
+            const auto it = by_cell.find({std::lround(f.forward_m(y) / f.cell_m), std::lround(f.right_m(x) / f.cell_m)});
+            if (it != by_cell.end()) out[static_cast<std::size_t>(y * f.w + x)] = it->second;
         }
     return out;
 }
@@ -264,19 +308,21 @@ void scale_bar(Image& img, const MapFrame& f) {
     img.rect(24, f.h - 32, len, 10, kWhite);
 }
 
-Image render_map(const MapFrame& f, const Run& r) {
+Image render_map(const Config& config, const Run& r) {
+    const MapFrame f = view_frame(config, *r.demo);
     Image img(f.w, f.h, kWhite);
-    const std::vector<int> ground = terrain_gray(f, *r.demo, shade_of(r.depth));
+    const std::vector<std::optional<int>> ground = terrain_gray(f, config.camera.depth, *r.demo, shade_of(r.depth));
     const std::vector<const PlaceCheck*> place = place_lookup(f, r.suggestion);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             const std::size_t i = static_cast<std::size_t>(y * f.w + x);
             const PlaceCheck* p = place[i];
+            if (!ground[i]) continue;  // 沒拍到，留白
             if (!p) {
-                img.set(x, y, gray(ground[i]));
+                img.set(x, y, gray(*ground[i]));
                 continue;
             }
-            Rgb c = tint(ground[i], p->reason ? kRed : kGreen);
+            Rgb c = tint(*ground[i], p->reason ? kRed : kGreen);
             if (p->reason == SuggestReason::invalid_depth && hatch(x, y)) c = mix(c, kWhite, 0.8);
             // 格子的右緣和下緣：下一個像素已經是別的搜尋位置
             const bool edge = (x + 1 < f.w && place[i + 1] != p) || (y + 1 < f.h && place[i + static_cast<std::size_t>(f.w)] != p);
@@ -309,19 +355,6 @@ Image render_depth(const Config& config, const Run& r) {
     }
     nose_arrow(img);
     return img;
-}
-
-// 7 張地圖用同一個裁切範圍：所有場景有判斷的位置再往外留 kMarginCells
-MapFrame common_frame(const Config& config, const std::vector<Run>& runs) {
-    const double s = config.grid.cell_size_m;
-    const int limit = static_cast<int>(std::ceil(config.suggest.max_distance_m / s));
-    int f = 0, r = 0;
-    for (const Run& one : runs)
-        for (const PlaceCheck& p : one.suggestion.places) {
-            f = std::max(f, std::abs(p.forward_cells));
-            r = std::max(r, std::abs(p.right_cells));
-        }
-    return MapFrame(s, std::min(f + kMarginCells, limit), std::min(r + kMarginCells, limit));
 }
 
 void save_legend(const std::string& dir) {
@@ -439,14 +472,11 @@ int main(int argc, char** argv) {
     const std::vector<Demo> list = demos();
     std::vector<Run> runs;
     for (const Demo& d : list) runs.push_back(run(config, d));
-    const MapFrame frame = common_frame(config, runs);
     for (const Run& r : runs) {
-        render_map(frame, r).save(out + "/map/" + r.demo->name + ".ppm");
+        render_map(config, r).save(out + "/map/" + r.demo->name + ".ppm");
         render_depth(config, r).save(out + "/depth/" + r.demo->name + ".ppm");
         print_result(r);
     }
     save_legend(out + "/legend");
-    std::printf("map %dx%d（±%d×±%d 格），depth %dx%d\n", frame.w, frame.h, frame.forward_cells, frame.right_cells,
-                config.camera.depth.width * kDepthScale, config.camera.depth.height * kDepthScale);
     return 0;
 }

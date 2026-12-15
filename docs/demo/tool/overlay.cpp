@@ -60,6 +60,11 @@ struct Image {
             for (int x = static_cast<int>(cx - r - thick) - 1; x <= static_cast<int>(cx + r + thick) + 1; ++x)
                 if (std::abs(std::hypot(x + 0.5 - cx, y + 0.5 - cy) - r) <= thick) set(x, y, c);
     }
+    void dot(double cx, double cy, double r, Rgb c) {
+        for (int y = static_cast<int>(cy - r) - 1; y <= static_cast<int>(cy + r) + 1; ++y)
+            for (int x = static_cast<int>(cx - r) - 1; x <= static_cast<int>(cx + r) + 1; ++x)
+                if (std::hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) set(x, y, c);
+    }
     void save(const std::string& path) const {
         std::ofstream out(path, std::ios::binary);
         out << "P6\n" << w << ' ' << h << "\n255\n";
@@ -112,6 +117,31 @@ void mark_point(Image& img, double x, double y) {
     img.ring(x, y, 26, 6.0, kBlack);
     img.ring(x, y, 26, 3.5, kYellow);
     img.rect(static_cast<int>(x) - 5, static_cast<int>(y) - 5, 11, 11, kYellow);
+}
+
+// 推薦點的判斷範圍：以推薦點為中心、半邊長 half_m 的正方形（機身水平座標），to_px 把 (forward, right) 換成像素。
+// 沿著四邊每 0.01 m 取一點蓋圓點，深度圖上傾斜時是四邊形也畫得出來。先畫黑邊再畫黃色，深淺底圖上都看得到
+template <class ToPx>
+void zone_box(Image& img, const DropPoint& p, double half_m, double thick, ToPx to_px) {
+    constexpr double kStep = 0.01;
+    const int n = static_cast<int>(std::lround(2 * half_m / kStep));
+    for (int pass = 0; pass < 2; ++pass)
+        for (int side = 0; side < 4; ++side)
+            for (int i = 0; i <= n; ++i) {
+                const double t = -half_m + i * kStep;
+                const double f = side < 2 ? (side == 0 ? half_m : -half_m) : t;
+                const double r = side < 2 ? t : (side == 2 ? half_m : -half_m);
+                const std::array<double, 2> xy = to_px(p.forward_m + f, p.right_m + r);
+                img.dot(xy[0], xy[1], pass == 0 ? thick + 1.5 : thick, pass == 0 ? kBlack : kYellow);
+            }
+}
+
+// Z（內框）和 Z＋外圈（外框）：evaluate 判斷這個推薦點時看的地面（§6.2）
+template <class ToPx>
+void zone_boxes(Image& img, const Config& config, const DropPoint& p, ToPx to_px) {
+    const double half_zone_m = config.zone.width_m / 2;
+    zone_box(img, p, half_zone_m + config.zone.ring_width_m, 2.5, to_px);
+    zone_box(img, p, half_zone_m, 1.2, to_px);
 }
 
 // 左上角的機頭箭頭（文字「機頭」由 compose.sh 加在右邊）
@@ -324,7 +354,11 @@ Image render_map(const Config& config, const Run& r) {
         }
     for (const Block& b : r.demo->scene.blocks) outline(img, f, r.demo->pose, b.footprint, false);
     for (const Pit& p : r.demo->scene.pits) outline(img, f, r.demo->pose, p.footprint, true);
-    if (r.suggestion.point) mark_point(img, f.x_of(r.suggestion.point->right_m), f.y_of(r.suggestion.point->forward_m));
+    if (r.suggestion.point) {
+        zone_boxes(img, config, *r.suggestion.point,
+                   [&f](double fwd, double rgt) { return std::array<double, 2>{f.x_of(rgt), f.y_of(fwd)}; });
+        mark_point(img, f.x_of(r.suggestion.point->right_m), f.y_of(r.suggestion.point->forward_m));
+    }
     nose_arrow(img);
     return img;
 }
@@ -343,6 +377,15 @@ Image render_depth(const Config& config, const Run& r) {
     if (r.suggestion.point) {
         // pixel_u/v 是 RGB 畫面的像素，換到降採樣後的深度再放大
         const double k = double(dw) / config.camera.rgb.width * kDepthScale;
+        // 範圍的四邊放在推薦點那塊地面的高度（down_m），投影到深度圖
+        const DropPoint& pt = *r.suggestion.point;
+        const Pose& pose = r.demo->pose;
+        zone_boxes(img, config, pt, [&](double fwd, double rgt) {
+            double n, e;
+            to_world(pose, fwd, rgt, n, e);
+            const CameraPoint c = project(pose, config.camera.depth, n, e, pt.down_m);
+            return std::array<double, 2>{c.u * kDepthScale, c.v * kDepthScale};
+        });
         mark_point(img, (r.suggestion.point->pixel_u + 0.5) * k, (r.suggestion.point->pixel_v + 0.5) * k);
     }
     nose_arrow(img);
@@ -377,6 +420,12 @@ void save_legend(const std::string& dir) {
             }
         box.save(dir + (dashed ? "/pit.ppm" : "/block.ppm"));
     }
+    Image zone(64, 64, gray(ground));
+    const DropPoint center{0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::nullopt};
+    // 圖例用 1 m = 22 px，外框剛好放進 64 px
+    zone_box(zone, center, 1.25, 2.5, [](double f, double r) { return std::array<double, 2>{32 + r * 22, 32 - f * 22}; });
+    zone_box(zone, center, 0.5, 1.2, [](double f, double r) { return std::array<double, 2>{32 + r * 22, 32 - f * 22}; });
+    zone.save(dir + "/zone.ppm");
     Image point(64, 64, kWhite);
     mark_point(point, 32, 32);
     point.save(dir + "/point.ppm");

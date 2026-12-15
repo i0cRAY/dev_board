@@ -44,12 +44,13 @@ item pit 坑
 item no_depth 量不到的像素
 item depth 近 '離相機　遠'
 item point 推薦點
+item zone 推薦點的判斷範圍（內：投放區，外：加外圈）
 title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
 title 兩張都有 t-both.png
 magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-block.png item-pit.png -gravity center +append row-map.png
 magick -background white t-depth.png item-no_depth.png -gravity center +append row-depth.png
-magick -background white t-both.png item-depth.png item-point.png -gravity center +append row-both.png
+magick -background white t-both.png item-depth.png item-point.png item-zone.png -gravity center +append row-both.png
 magick -background white row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
 
 # 合併版：左深度圖、右判斷地圖，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂

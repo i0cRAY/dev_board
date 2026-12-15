@@ -301,13 +301,6 @@ void outline(Image& img, const MapFrame& f, const Pose& pose, const Footprint& f
         }
 }
 
-void scale_bar(Image& img, const MapFrame& f) {
-    constexpr double kBarM = 2.0;
-    const int len = static_cast<int>(std::lround(kBarM * f.px_per_m));
-    img.rect(22, f.h - 34, len + 4, 14, kBlack);
-    img.rect(24, f.h - 32, len, 10, kWhite);
-}
-
 Image render_map(const Config& config, const Run& r) {
     const MapFrame f = view_frame(config, *r.demo);
     Image img(f.w, f.h, kWhite);
@@ -333,7 +326,6 @@ Image render_map(const Config& config, const Run& r) {
     for (const Pit& p : r.demo->scene.pits) outline(img, f, r.demo->pose, p.footprint, true);
     if (r.suggestion.point) mark_point(img, f.x_of(r.suggestion.point->right_m), f.y_of(r.suggestion.point->forward_m));
     nose_arrow(img);
-    scale_bar(img, f);
     return img;
 }
 

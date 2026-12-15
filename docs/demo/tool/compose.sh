@@ -17,8 +17,7 @@ label() {
 }
 
 for f in map/*.ppm; do
-  h=$(magick identify -format %h "$f")
-  label "$f" "${f%.ppm}.png" +60+50 機頭 +24+$((h - 44)) '2 m'
+  label "$f" "${f%.ppm}.png" +60+50 機頭
 done
 for f in depth/*.ppm; do
   label "$f" "${f%.ppm}.png" +60+50 機頭

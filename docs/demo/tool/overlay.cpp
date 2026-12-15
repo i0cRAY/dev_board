@@ -1,7 +1,7 @@
 // 展示用：合成深度餵進 DecisionCore 按一次推薦，每個場景畫兩張 PPM（文字由 compose.sh 加）：
 //   map/<場景>.ppm   由上往下看的地圖，機頭朝上，範圍剛好框住相機看到的地面：離相機距離的灰階＋可投／不可投半透明＋
 //                    障礙物外框＋推薦點；框裡相機沒拍到的角落留白
-//   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃圈是推薦點
+//   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃點是推薦點
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
 // 只用公開介面（DecisionCore、Config）和 synthetic；地面高度直接用場景的幾何算。
 #include <algorithm>
@@ -54,11 +54,6 @@ struct Image {
     void rect(int x0, int y0, int ww, int hh, Rgb c) {
         for (int y = y0; y < y0 + hh; ++y)
             for (int x = x0; x < x0 + ww; ++x) set(x, y, c);
-    }
-    void ring(double cx, double cy, double r, double thick, Rgb c) {
-        for (int y = static_cast<int>(cy - r - thick) - 1; y <= static_cast<int>(cy + r + thick) + 1; ++y)
-            for (int x = static_cast<int>(cx - r - thick) - 1; x <= static_cast<int>(cx + r + thick) + 1; ++x)
-                if (std::abs(std::hypot(x + 0.5 - cx, y + 0.5 - cy) - r) <= thick) set(x, y, c);
     }
     void dot(double cx, double cy, double r, Rgb c) {
         for (int y = static_cast<int>(cy - r) - 1; y <= static_cast<int>(cy + r) + 1; ++y)
@@ -113,10 +108,10 @@ Rgb grid_line(Rgb c) { return mix(c, kBlack, 0.45); }
 // 斜線：深度量不到的位置
 bool hatch(int x, int y) { return ((x - y) % 14 + 14) % 14 < 3; }
 
+// 推薦點：只標位置的小黃點，大小沒有意義（範圍由 zone_boxes 的黃框表示）
 void mark_point(Image& img, double x, double y) {
-    img.ring(x, y, 26, 6.0, kBlack);
-    img.ring(x, y, 26, 3.5, kYellow);
-    img.rect(static_cast<int>(x) - 5, static_cast<int>(y) - 5, 11, 11, kYellow);
+    img.dot(x, y, 7.0, kBlack);
+    img.dot(x, y, 5.0, kYellow);
 }
 
 // 推薦點的判斷範圍：以推薦點為中心、半邊長 half_m 的正方形（機身水平座標），to_px 把 (forward, right) 換成像素。
@@ -426,8 +421,8 @@ void save_legend(const std::string& dir) {
     zone_box(zone, center, 1.25, 2.5, [](double f, double r) { return std::array<double, 2>{32 + r * 22, 32 - f * 22}; });
     zone_box(zone, center, 0.5, 1.2, [](double f, double r) { return std::array<double, 2>{32 + r * 22, 32 - f * 22}; });
     zone.save(dir + "/zone.ppm");
-    Image point(64, 64, kWhite);
-    mark_point(point, 32, 32);
+    Image point(24, 24, kWhite);
+    mark_point(point, 12, 12);
     point.save(dir + "/point.ppm");
     Image depth(240, kSwatch, kWhite);
     for (int x = 0; x < 240; ++x)

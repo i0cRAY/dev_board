@@ -53,13 +53,16 @@ magick -background white t-depth.png item-no_depth.png -gravity center +append r
 magick -background white t-both.png item-depth.png item-point.png -gravity center +append row-both.png
 magick -background white row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
 
-# 合併版：左深度圖、右判斷地圖，上面各一行標題，下面是圖例；一張圖自己就看得懂
+# 合併版：左深度圖、右判斷地圖，上面各一行標題（左邊是場景說明），下面是圖例；一張圖自己就看得懂
 cd ..
 mkdir -p combined
-magick -background white -font $bold -pointsize 30 -fill '#222' label:'降採樣後的深度 160×120' -gravity west -extent 960x56 h-depth.png
+declare -A scene=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m、深 0.6 m 的坑" [3-rocks]="散落 6 顆 0.5 m 高的石頭"
+  [4-building]="4 m 高的建築在左邊，離地 9 m" [5-slope-15deg]="15° 斜坡（上限 10°）" [6-invalid-pixels]="中央一塊深度像素無效（0）"
+  [7-pit-noise-yaw]="同一個坑＋2 cm 雜訊、機頭轉 30°、俯仰 3°")
 for f in map/*.png; do
   n=$(basename "$f")
   w=$(magick identify -format %w "$f")
+  magick -background white -font $bold -pointsize 30 -fill '#222' label:"${scene[${n%.png}]}" -gravity west -extent 960x56 h-depth.png
   magick -background white -font $bold -pointsize 30 -fill '#222' label:判斷地圖 -gravity west -extent ${w}x56 h-map.png
   magick -background white \( h-depth.png "depth/$n" -append \) \( -size 24x10 xc:white \) \( h-map.png "$f" -append \) +append \
     legend.png -gravity center -append -bordercolor white -border 24 "combined/$n"

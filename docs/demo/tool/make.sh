@@ -19,5 +19,7 @@ cp "$work"/combined/*.png docs/demo/combined/
 cp "$work"/map/*.png docs/demo/map/
 cp "$work"/depth/*.png docs/demo/depth/
 cp "$work/legend.png" docs/demo/
+mkdir -p docs/demo/animation
+cp "$work/anim/2-pit.gif" docs/demo/animation/
 # 除錯用：DEMO_KEEP 有值時把中間檔留下來
 if [ -n "$DEMO_KEEP" ]; then rm -rf "$DEMO_KEEP"; cp -r "$work" "$DEMO_KEEP"; fi

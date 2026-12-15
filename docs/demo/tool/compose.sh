@@ -67,15 +67,12 @@ for f in map/*.png; do
   magick -background white \( h-depth.png "depth/$n" -append \) \( -size 24x10 xc:white \) \( h-map.png "$f" -append \) +append \
     legend.png -gravity center -append -bordercolor white -border 24 "combined/$n"
 done
-
-# 搜尋動畫（2-pit）：每張影格左上加「機頭」、下面接一條字幕，再依 frames.txt 的停留時間組成 GIF。
-# frames.txt 每行：檔名、停留時間（1/100 秒）、字幕，用 tab 分開
+# 搜尋動畫（2-pit）：每張影格左上加「機頭」，再依 frames.txt 的停留時間組成 GIF。
+# frames.txt 每行：檔名、停留時間（1/100 秒），用 tab 分開
 if [ -f anim/frames.txt ]; then
   gif_args=()
-  while IFS=$'\t' read -r name cs caption; do
-    label "anim/$name.ppm" "anim/$name-map.png" +60+50 機頭
-    magick -size 960x80 xc:white -font $bold -pointsize 30 -fill '#222' -gravity center -annotate +0+0 "$caption" "anim/$name-caption.png"
-    magick "anim/$name-map.png" "anim/$name-caption.png" -append +repage -depth 8 "anim/$name.png"
+  while IFS=$'\t' read -r name cs; do
+    label "anim/$name.ppm" "anim/$name.png" +60+50 機頭
     gif_args+=(-delay "$cs" "anim/$name.png")
   done < anim/frames.txt
   magick -loop 0 "${gif_args[@]}" -layers Optimize anim/2-pit.gif

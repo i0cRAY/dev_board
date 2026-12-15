@@ -486,11 +486,10 @@ std::vector<std::size_t> ranking(const DropSuggestion& s, const std::vector<int>
     return out;
 }
 
-// 動畫的一張影格：畫面、停留時間（1/100 秒，GIF 的單位）、字幕
+// 動畫的一張影格：畫面、停留時間（1/100 秒，GIF 的單位）
 struct Frame {
     MapView view;
     int centiseconds;
-    std::string caption;
 };
 
 // 滑框：前 kSlowPlaces 個位置一個一張，之後每張推進的位置數照 (j/M)² 變多，最後停在全部判完
@@ -499,63 +498,46 @@ std::vector<Frame> sweep_frames(const DropSuggestion& s) {
     constexpr int kSlowCs = 60, kFastFrames = 60, kFastCs = 15, kDoneCs = 150;
     const std::size_t n = s.places.size();
     std::vector<Frame> out;
-    auto add = [&](std::size_t shown, int cs, const std::string& caption) {
+    auto add = [&](std::size_t shown, int cs) {
         MapView v;
         v.shown = shown;
         v.box = shown - 1;
         v.show_point = false;
-        out.push_back({v, cs, caption});
+        out.push_back({v, cs});
     };
-    for (std::size_t i = 1; i <= std::min(kSlowPlaces, n); ++i) add(i, kSlowCs, "黃框一格一格滑過去，每格判斷一次");
-    for (int j = 1; j <= kFastFrames; ++j) {
+    for (std::size_t i = 1; i <= std::min(kSlowPlaces, n); ++i) add(i, kSlowCs);
+    for (int j = 1; j <= kFastFrames && n > kSlowPlaces; ++j) {
         const double t = double(j) / kFastFrames;
         const auto shown = kSlowPlaces + static_cast<std::size_t>(std::lround((n - kSlowPlaces) * t * t));
-        if (shown > out.back().view.shown) add(shown, kFastCs, "格子的顏色：框的中心放在這裡，能不能投");
+        if (shown > out.back().view.shown) add(shown, kFastCs);
     }
     MapView done;
     done.show_point = false;
-    out.push_back({done, kDoneCs, "全部判完：綠色可以投，紅色不能投"});
+    out.push_back({done, kDoneCs});
     return out;
 }
 
-// 暫停說明和選點（分鏡 2、3）。red：離推薦點最近的地形不合格位置（框會碰到坑）；
-// green：推薦點往離坑的方向挪 4 格（1 m）的合格位置，框碰不到坑。找不到就回空的
-std::vector<Frame> explain_frames(const DropSuggestion& s, const std::vector<int>& margin, const std::vector<std::size_t>& rank,
-                                  int full_margin) {
-    const PlaceCheck& best = s.places[rank.front()];
-    std::optional<std::size_t> red, green;
-    long red_d = 0;
-    for (std::size_t i = 0; i < s.places.size(); ++i) {
-        const PlaceCheck& p = s.places[i];
-        const long d = static_cast<long>(p.forward_cells - best.forward_cells) * (p.forward_cells - best.forward_cells) +
-                       static_cast<long>(p.right_cells - best.right_cells) * (p.right_cells - best.right_cells);
-        if (p.reason == SuggestReason::terrain && (!red || d < red_d)) red = i, red_d = d;
-        const int away = best.forward_cells > 0 ? 4 : -4;  // 推薦點在坑的哪一邊，就往那邊再挪
-        if (!p.reason && p.forward_cells == best.forward_cells + away && p.right_cells == best.right_cells) green = i;
-    }
-    if (!red || !green) return {};
+// 選點（§8.4）：先把周圍一圈不全合格的綠格變淡，再只留排第一的，最後標出推薦點
+std::vector<Frame> choose_frames(const DropSuggestion& s, const std::vector<int>& margin, const std::vector<std::size_t>& rank,
+                                 int full_margin) {
+    constexpr int kStepCs = 300;
     std::vector<Frame> out;
     MapView v;
     v.show_point = false;
-    v.box = red;
-    out.push_back({v, 300, "這一格：框碰到坑 → 不合格（紅）"});
-    v.box = green;
-    out.push_back({v, 300, "這一格：框裡都正常 → 合格（綠）"});
-    v.box.reset();
     v.dimmed.assign(s.places.size(), 0);
     for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && margin[i] < full_margin;
-    out.push_back({v, 300, "周圍一圈也要合格：飛過去停不準也沒關係"});
+    out.push_back({v, kStepCs});
     for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && i != rank.front();
     v.box = rank.front();
-    out.push_back({v, 300, "剩下的格子裡，選離正下方最近的"});
+    out.push_back({v, kStepCs});
     v.box.reset();
     v.show_point = true;
-    out.push_back({v, 300, "推薦點"});
+    out.push_back({v, kStepCs});
     return out;
 }
 
-// 2-pit 的搜尋動畫：dir/fNNNN.ppm 和 dir/frames.txt（每行：檔名、停留時間 1/100 秒、字幕，用 tab 分開）。
-// 選點跟核心不同、或缺少說明用的格子時回 false
+// 2-pit 的搜尋動畫：dir/fNNNN.ppm 和 dir/frames.txt（每行：檔名、停留時間 1/100 秒，用 tab 分開）。
+// 選點跟核心不同時回 false
 bool save_animation(const Config& config, const Run& r, const std::string& dir) {
     const DropSuggestion& s = r.suggestion;
     if (!s.point) {
@@ -573,18 +555,14 @@ bool save_animation(const Config& config, const Run& r, const std::string& dir) 
         return false;
     }
     std::vector<Frame> frames = sweep_frames(s);
-    const std::vector<Frame> more = explain_frames(s, margin, rank, (2 * rings + 1) * (2 * rings + 1));
-    if (more.empty()) {
-        std::fprintf(stderr, "%s 找不到說明用的紅格或綠格\n", r.demo->name.c_str());
-        return false;
-    }
+    const std::vector<Frame> more = choose_frames(s, margin, rank, (2 * rings + 1) * (2 * rings + 1));
     frames.insert(frames.end(), more.begin(), more.end());
     std::ofstream list(dir + "/frames.txt");
     for (std::size_t i = 0; i < frames.size(); ++i) {
         char name[32];
         std::snprintf(name, sizeof name, "f%04zu", i);
         render_map(config, r, frames[i].view).save(dir + "/" + name + ".ppm");
-        list << name << '\t' << frames[i].centiseconds << '\t' << frames[i].caption << '\n';
+        list << name << '\t' << frames[i].centiseconds << '\n';
     }
     return true;
 }

@@ -56,7 +56,7 @@ magick -background white row-map.png row-depth.png row-both.png -gravity west -a
 # 合併版：左深度圖、右判斷地圖，上面各一行標題，下面是圖例；一張圖自己就看得懂
 cd ..
 mkdir -p combined
-magick -background white -font $bold -pointsize 30 -fill '#222' label:深度圖 -gravity west -extent 960x56 h-depth.png
+magick -background white -font $bold -pointsize 30 -fill '#222' label:'降採樣後的深度 160×120' -gravity west -extent 960x56 h-depth.png
 for f in map/*.png; do
   n=$(basename "$f")
   w=$(magick identify -format %w "$f")

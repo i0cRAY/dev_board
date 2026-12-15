@@ -9,7 +9,7 @@ cd "$root"
 g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Wshadow -Isrc -isystem third_party \
     docs/demo/tool/overlay.cpp build/pc-release/libsynthetic_depth.a build/pc-release/libdev_board_core.a \
     build/pc-release/libdepth_downsample.a -o "$work/overlay"
-mkdir -p "$work/map" "$work/depth" "$work/legend"
+mkdir -p "$work/map" "$work/depth" "$work/legend" "$work/anim"
 "$work/overlay" config/dev_board.json "$work"
 bash docs/demo/tool/compose.sh "$work"
 # 去掉 PNG 裡的建立時間，重跑時沒改東西就不會有 diff
@@ -19,3 +19,5 @@ cp "$work"/combined/*.png docs/demo/combined/
 cp "$work"/map/*.png docs/demo/map/
 cp "$work"/depth/*.png docs/demo/depth/
 cp "$work/legend.png" docs/demo/
+# 除錯用：DEMO_KEEP 有值時把中間檔留下來
+if [ -n "$DEMO_KEEP" ]; then rm -rf "$DEMO_KEEP"; cp -r "$work" "$DEMO_KEEP"; fi

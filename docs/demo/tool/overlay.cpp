@@ -452,6 +452,143 @@ void save_legend(const std::string& dir) {
     orange.save(dir + "/no_depth.ppm");
 }
 
+// §8.4 的 margin，照核心 search::choose 的定義：合格位置周圍 (2·rings+1)² 格（含自己）合格的數量，
+// 不合格的位置是 0。依 places 的索引。動畫用它演出選點，結果由 ranking 跟核心比對
+std::vector<int> margins(const DropSuggestion& s, int rings) {
+    std::map<std::pair<int, int>, bool> passed;
+    for (const PlaceCheck& p : s.places) passed[{p.forward_cells, p.right_cells}] = !p.reason;
+    std::vector<int> out(s.places.size(), 0);
+    for (std::size_t i = 0; i < s.places.size(); ++i) {
+        if (s.places[i].reason) continue;
+        for (int a = -rings; a <= rings; ++a)
+            for (int b = -rings; b <= rings; ++b) {
+                const auto it = passed.find({s.places[i].forward_cells + a, s.places[i].right_cells + b});
+                if (it != passed.end() && it->second) ++out[i];
+            }
+    }
+    return out;
+}
+
+long cells_squared(const PlaceCheck& p) {
+    return static_cast<long>(p.forward_cells) * p.forward_cells + static_cast<long>(p.right_cells) * p.right_cells;
+}
+
+// 合格位置的選點順序：margin 由大到小、格數平方距離由小到大、places 索引由小到大（核心用 <，先出現的贏）
+std::vector<std::size_t> ranking(const DropSuggestion& s, const std::vector<int>& margin) {
+    std::vector<std::size_t> out;
+    for (std::size_t i = 0; i < s.places.size(); ++i)
+        if (!s.places[i].reason) out.push_back(i);
+    std::sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) {
+        if (margin[a] != margin[b]) return margin[a] > margin[b];
+        const long da = cells_squared(s.places[a]), db = cells_squared(s.places[b]);
+        return da != db ? da < db : a < b;
+    });
+    return out;
+}
+
+// 動畫的一張影格：畫面、停留時間（1/100 秒，GIF 的單位）、字幕
+struct Frame {
+    MapView view;
+    int centiseconds;
+    std::string caption;
+};
+
+// 滑框：前 kSlowPlaces 個位置一個一張，之後每張推進的位置數照 (j/M)² 變多，最後停在全部判完
+std::vector<Frame> sweep_frames(const DropSuggestion& s) {
+    constexpr std::size_t kSlowPlaces = 10;
+    constexpr int kSlowCs = 60, kFastFrames = 60, kFastCs = 15, kDoneCs = 150;
+    const std::size_t n = s.places.size();
+    std::vector<Frame> out;
+    auto add = [&](std::size_t shown, int cs, const std::string& caption) {
+        MapView v;
+        v.shown = shown;
+        v.box = shown - 1;
+        v.show_point = false;
+        out.push_back({v, cs, caption});
+    };
+    for (std::size_t i = 1; i <= std::min(kSlowPlaces, n); ++i) add(i, kSlowCs, "黃框一格一格滑過去，每格判斷一次");
+    for (int j = 1; j <= kFastFrames; ++j) {
+        const double t = double(j) / kFastFrames;
+        const auto shown = kSlowPlaces + static_cast<std::size_t>(std::lround((n - kSlowPlaces) * t * t));
+        if (shown > out.back().view.shown) add(shown, kFastCs, "格子的顏色：框的中心放在這裡，能不能投");
+    }
+    MapView done;
+    done.show_point = false;
+    out.push_back({done, kDoneCs, "全部判完：綠色可以投，紅色不能投"});
+    return out;
+}
+
+// 暫停說明和選點（分鏡 2、3）。red：離推薦點最近的地形不合格位置（框會碰到坑）；
+// green：推薦點往離坑的方向挪 4 格（1 m）的合格位置，框碰不到坑。找不到就回空的
+std::vector<Frame> explain_frames(const DropSuggestion& s, const std::vector<int>& margin, const std::vector<std::size_t>& rank,
+                                  int full_margin) {
+    const PlaceCheck& best = s.places[rank.front()];
+    std::optional<std::size_t> red, green;
+    long red_d = 0;
+    for (std::size_t i = 0; i < s.places.size(); ++i) {
+        const PlaceCheck& p = s.places[i];
+        const long d = static_cast<long>(p.forward_cells - best.forward_cells) * (p.forward_cells - best.forward_cells) +
+                       static_cast<long>(p.right_cells - best.right_cells) * (p.right_cells - best.right_cells);
+        if (p.reason == SuggestReason::terrain && (!red || d < red_d)) red = i, red_d = d;
+        const int away = best.forward_cells > 0 ? 4 : -4;  // 推薦點在坑的哪一邊，就往那邊再挪
+        if (!p.reason && p.forward_cells == best.forward_cells + away && p.right_cells == best.right_cells) green = i;
+    }
+    if (!red || !green) return {};
+    std::vector<Frame> out;
+    MapView v;
+    v.show_point = false;
+    v.box = red;
+    out.push_back({v, 300, "這一格：框碰到坑 → 不合格（紅）"});
+    v.box = green;
+    out.push_back({v, 300, "這一格：框裡都正常 → 合格（綠）"});
+    v.box.reset();
+    v.dimmed.assign(s.places.size(), 0);
+    for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && margin[i] < full_margin;
+    out.push_back({v, 300, "周圍一圈也要合格：飛過去停不準也沒關係"});
+    for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && i != rank.front();
+    v.box = rank.front();
+    out.push_back({v, 300, "剩下的格子裡，選離正下方最近的"});
+    v.box.reset();
+    v.show_point = true;
+    out.push_back({v, 300, "推薦點"});
+    return out;
+}
+
+// 2-pit 的搜尋動畫：dir/fNNNN.ppm 和 dir/frames.txt（每行：檔名、停留時間 1/100 秒、字幕，用 tab 分開）。
+// 選點跟核心不同、或缺少說明用的格子時回 false
+bool save_animation(const Config& config, const Run& r, const std::string& dir) {
+    const DropSuggestion& s = r.suggestion;
+    if (!s.point) {
+        std::fprintf(stderr, "%s 沒有推薦點，不能做動畫\n", r.demo->name.c_str());
+        return false;
+    }
+    const int rings = config.suggest.neighbor_rings;
+    const std::vector<int> margin = margins(s, rings);
+    const std::vector<std::size_t> rank = ranking(s, margin);
+    const double cell = config.grid.cell_size_m;
+    const PlaceCheck& best = s.places[rank.front()];
+    if (best.forward_cells * cell != s.point->forward_m || best.right_cells * cell != s.point->right_m) {
+        std::fprintf(stderr, "動畫的選點 (%.2f, %.2f) 跟核心的推薦點 (%.2f, %.2f) 不同\n", best.forward_cells * cell,
+                     best.right_cells * cell, s.point->forward_m, s.point->right_m);
+        return false;
+    }
+    std::vector<Frame> frames = sweep_frames(s);
+    const std::vector<Frame> more = explain_frames(s, margin, rank, (2 * rings + 1) * (2 * rings + 1));
+    if (more.empty()) {
+        std::fprintf(stderr, "%s 找不到說明用的紅格或綠格\n", r.demo->name.c_str());
+        return false;
+    }
+    frames.insert(frames.end(), more.begin(), more.end());
+    std::ofstream list(dir + "/frames.txt");
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        char name[32];
+        std::snprintf(name, sizeof name, "f%04zu", i);
+        render_map(config, r, frames[i].view).save(dir + "/" + name + ".ppm");
+        list << name << '\t' << frames[i].centiseconds << '\t' << frames[i].caption << '\n';
+    }
+    return true;
+}
+
 // 給 README 抄的結果，例如「agl 8.10 m；推薦往後 2.75 m」
 void print_result(const Run& r) {
     char agl[64] = "agl 量不到";
@@ -534,5 +671,7 @@ int main(int argc, char** argv) {
         print_result(r);
     }
     save_legend(out + "/legend");
+    for (const Run& r : runs)
+        if (r.demo->name == "2-pit" && !save_animation(config, r, out + "/anim")) return 1;
     return 0;
 }

@@ -101,6 +101,9 @@ Rgb tint(int ground, Rgb color) {
     return mix(gray(90 + (ground - kFarGray) * 25 / (kNearGray - kFarGray)), color, 0.55);
 }
 
+// 格線：搜尋位置之間用深一點的同色細線隔開，看得出是一格一格判斷的
+Rgb grid_line(Rgb c) { return mix(c, kBlack, 0.45); }
+
 // 斜線：深度量不到的位置
 bool hatch(int x, int y) { return ((x - y) % 14 + 14) % 14 < 3; }
 
@@ -275,6 +278,9 @@ Image render_map(const MapFrame& f, const Run& r) {
             }
             Rgb c = tint(ground[i], p->reason ? kRed : kGreen);
             if (p->reason == SuggestReason::invalid_depth && hatch(x, y)) c = mix(c, kWhite, 0.8);
+            // 格子的右緣和下緣：下一個像素已經是別的搜尋位置
+            const bool edge = (x + 1 < f.w && place[i + 1] != p) || (y + 1 < f.h && place[i + static_cast<std::size_t>(f.w)] != p);
+            if (edge) c = grid_line(c);
             img.set(x, y, c);
         }
     for (const Block& b : r.demo->scene.blocks) outline(img, f, r.demo->pose, b.footprint, false);
@@ -321,15 +327,22 @@ MapFrame common_frame(const Config& config, const std::vector<Run>& runs) {
 void save_legend(const std::string& dir) {
     constexpr int kSwatch = 48;
     const int ground = (kNearGray + kFarGray) / 2;
-    Image ok(kSwatch, kSwatch, tint(ground, kGreen));
-    ok.save(dir + "/ok.ppm");
-    Image bad(kSwatch, kSwatch, tint(ground, kRed));
-    bad.save(dir + "/bad.ppm");
-    Image invalid = bad;
-    for (int y = 0; y < kSwatch; ++y)
-        for (int x = 0; x < kSwatch; ++x)
-            if (hatch(x, y)) invalid.set(x, y, mix(invalid.get(x, y), kWhite, 0.8));
-    invalid.save(dir + "/invalid.ppm");
+    // 色塊畫成 3×3 格，跟地圖一樣有格線
+    constexpr int kCell = kSwatch / 3;
+    auto cells = [&](Rgb fill, bool hatched, const std::string& name) {
+        Image img(kSwatch, kSwatch, fill);
+        for (int y = 0; y < kSwatch; ++y)
+            for (int x = 0; x < kSwatch; ++x) {
+                Rgb c = fill;
+                if (hatched && hatch(x, y)) c = mix(c, kWhite, 0.8);
+                if (x % kCell == kCell - 1 || y % kCell == kCell - 1) c = grid_line(c);
+                img.set(x, y, c);
+            }
+        img.save(dir + "/" + name + ".ppm");
+    };
+    cells(tint(ground, kGreen), false, "ok");
+    cells(tint(ground, kRed), false, "bad");
+    cells(tint(ground, kRed), true, "invalid");
     for (const bool dashed : {false, true}) {
         Image box(kSwatch, kSwatch, gray(ground));
         for (int y = 2; y < kSwatch - 2; ++y)

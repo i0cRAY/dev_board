@@ -289,10 +289,11 @@ std::vector<std::optional<int>> terrain_gray(const MapFrame& f, const Intrinsics
     return g;
 }
 
-// 每個像素落在哪個搜尋位置；nullptr 是沒有判斷
-std::vector<const PlaceCheck*> place_lookup(const MapFrame& f, const DropSuggestion& s) {
+// 每個像素落在哪個搜尋位置；只收 places[0, shown)，nullptr 是沒有判斷（或還沒判到）
+std::vector<const PlaceCheck*> place_lookup(const MapFrame& f, const DropSuggestion& s, std::size_t shown) {
     std::map<std::pair<long, long>, const PlaceCheck*> by_cell;
-    for (const PlaceCheck& p : s.places) by_cell[{p.forward_cells, p.right_cells}] = &p;
+    for (std::size_t i = 0; i < std::min(shown, s.places.size()); ++i)
+        by_cell[{s.places[i].forward_cells, s.places[i].right_cells}] = &s.places[i];
     std::vector<const PlaceCheck*> out(static_cast<std::size_t>(f.w * f.h), nullptr);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
@@ -326,11 +327,28 @@ void outline(Image& img, const MapFrame& f, const Pose& pose, const Footprint& f
         }
 }
 
-Image render_map(const Config& config, const Run& r) {
+// 判斷地圖要畫哪些東西。預設值 = 完整的判斷地圖（map/、combined/ 用的）
+struct MapView {
+    std::size_t shown = SIZE_MAX;    // places[0, shown) 塗色，其他照「沒有判斷」畫灰
+    std::vector<char> dimmed;        // 依 places 的索引；非 0 的格子變淡。空的 = 都不淡
+    std::optional<std::size_t> box;  // 在 places[*box] 畫黃色內外框
+    bool show_point = true;          // 推薦點的黃點和它的內外框
+};
+
+// 搜尋位置的 Z 中心（機身水平座標），只填 forward_m、right_m，給 zone_boxes 用
+DropPoint center_of(const PlaceCheck& p, double cell_m) {
+    return {0, 0, p.forward_cells * cell_m, p.right_cells * cell_m, 0.0, 0.0, 0.0, 0.0, std::nullopt};
+}
+
+Image render_map(const Config& config, const Run& r, const MapView& view = {}) {
     const MapFrame f = view_frame(config, *r.demo);
     Image img(f.w, f.h, kWhite);
     const std::vector<std::optional<int>> ground = terrain_gray(f, config.camera.depth, *r.demo, shade_of(r.depth));
-    const std::vector<const PlaceCheck*> place = place_lookup(f, r.suggestion);
+    const std::vector<const PlaceCheck*> place = place_lookup(f, r.suggestion, view.shown);
+    const auto dimmed = [&](const PlaceCheck* p) {
+        const auto i = static_cast<std::size_t>(p - r.suggestion.places.data());
+        return i < view.dimmed.size() && view.dimmed[i];
+    };
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             const std::size_t i = static_cast<std::size_t>(y * f.w + x);
@@ -342,6 +360,7 @@ Image render_map(const Config& config, const Run& r) {
             }
             Rgb c = tint(*ground[i], p->reason ? kRed : kGreen);
             if (p->reason == SuggestReason::invalid_depth && hatch(x, y)) c = mix(c, kWhite, 0.8);
+            if (dimmed(p)) c = mix(c, kWhite, 0.6);
             // 格子的右緣和下緣：下一個像素已經是別的搜尋位置
             const bool edge = (x + 1 < f.w && place[i + 1] != p) || (y + 1 < f.h && place[i + static_cast<std::size_t>(f.w)] != p);
             if (edge) c = grid_line(c);
@@ -349,9 +368,10 @@ Image render_map(const Config& config, const Run& r) {
         }
     for (const Block& b : r.demo->scene.blocks) outline(img, f, r.demo->pose, b.footprint, false);
     for (const Pit& p : r.demo->scene.pits) outline(img, f, r.demo->pose, p.footprint, true);
-    if (r.suggestion.point) {
-        zone_boxes(img, config, *r.suggestion.point,
-                   [&f](double fwd, double rgt) { return std::array<double, 2>{f.x_of(rgt), f.y_of(fwd)}; });
+    const auto to_px = [&f](double fwd, double rgt) { return std::array<double, 2>{f.x_of(rgt), f.y_of(fwd)}; };
+    if (view.box) zone_boxes(img, config, center_of(r.suggestion.places[*view.box], f.cell_m), to_px);
+    if (view.show_point && r.suggestion.point) {
+        zone_boxes(img, config, *r.suggestion.point, to_px);
         mark_point(img, f.x_of(r.suggestion.point->right_m), f.y_of(r.suggestion.point->forward_m));
     }
     nose_arrow(img);

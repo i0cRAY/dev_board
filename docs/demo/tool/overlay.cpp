@@ -105,6 +105,8 @@ Rgb tint(int ground, Rgb color) {
 
 // 格線：搜尋位置之間用深一點的同色細線隔開，看得出是一格一格判斷的
 Rgb grid_line(Rgb c) { return mix(c, kBlack, 0.45); }
+// 搜尋動畫選點時，margin 沒滿分的合格格子變淡的程度（地圖和動畫的色塊共用）
+constexpr double kDimMix = 0.6;
 
 // 斜線：深度量不到的位置
 bool hatch(int x, int y) { return ((x - y) % 14 + 14) % 14 < 3; }
@@ -390,7 +392,7 @@ Image render_map(const Config& config, const Run& r, const MapView& view = {}) {
             // 搜尋位置是核心的輸出，底下沒有深度點（量不到的像素、被擋住）也照樣塗，用中間的灰階疊色
             Rgb c = tint(ground[i].value_or((kNearGray + kFarGray) / 2), p->reason ? kRed : kGreen);
             if (p->reason == SuggestReason::invalid_depth && hatch(x, y)) c = mix(c, kWhite, 0.8);
-            if (dimmed(p)) c = mix(c, kWhite, 0.6);
+            if (dimmed(p)) c = mix(c, kWhite, kDimMix);
             // 格子的右緣和下緣：下一個像素已經是別的搜尋位置
             const bool edge = (x + 1 < f.w && place[i + 1] != p) || (y + 1 < f.h && place[i + static_cast<std::size_t>(f.w)] != p);
             if (edge) c = grid_line(c);
@@ -789,6 +791,7 @@ void save_legend(const std::string& dir) {
     cells(tint(ground, kGreen), false, "ok");
     cells(tint(ground, kRed), false, "bad");
     cells(tint(ground, kRed), true, "invalid");
+    cells(mix(tint(ground, kGreen), kWhite, kDimMix), false, "dim");  // 只給搜尋動畫的說明用
     Image unseen(kSwatch, kSwatch, kWhite);
     for (int y = 0; y < kSwatch; ++y)
         for (int x = 0; x < kSwatch; ++x)
@@ -901,7 +904,7 @@ std::vector<Frame> choose_frames(const DropSuggestion& s, const std::vector<int>
     return out;
 }
 
-// 2-pit 的搜尋動畫：dir/fNNNN.ppm 和 dir/frames.txt（每行：檔名、停留時間 1/100 秒，用 tab 分開）。
+// 2-pit 的搜尋動畫：dir/fNNNN.ppm 和 dir/frames.txt（每行：檔名、停留時間 1/100 秒、有淡綠格時是 dim 否則是 -，用 tab 分開）。
 // 選點跟核心不同時回 false
 bool save_animation(const Config& config, const Run& r, const std::string& dir) {
     const DropSuggestion& s = r.suggestion;
@@ -927,7 +930,9 @@ bool save_animation(const Config& config, const Run& r, const std::string& dir) 
         char name[32];
         std::snprintf(name, sizeof name, "f%04zu", i);
         render_map(config, r, frames[i].view).save(dir + "/" + name + ".ppm");
-        list << name << '\t' << frames[i].centiseconds << '\n';
+        const std::vector<char>& d = frames[i].view.dimmed;
+        const bool dim = std::find(d.begin(), d.end(), 1) != d.end();
+        list << name << '\t' << frames[i].centiseconds << '\t' << (dim ? "dim" : "-") << '\n';
     }
     return true;
 }

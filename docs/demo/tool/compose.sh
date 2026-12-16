@@ -102,12 +102,16 @@ for f in map/*.png; do
     \( -size 24x10 xc:white \) \( h-blank.png "$f" -append \) +append \
     "legend-$n" -gravity center -append -bordercolor white -border 24 "combined/$n"
 done
-# 搜尋動畫（2-pit）：每張影格左上加「機頭」，再依 frames.txt 的停留時間組成 GIF。
-# frames.txt 每行：檔名、停留時間（1/100 秒），用 tab 分開
+# 搜尋動畫（2-pit）：每張影格左上加「機頭」，有淡綠格的影格在下方空白處加淡綠的說明，再依 frames.txt 的停留時間組成 GIF。
+# frames.txt 每行：檔名、停留時間（1/100 秒）、有淡綠格時是 dim 否則是 -，用 tab 分開
 if [ -f anim/frames.txt ]; then
   gif_args=()
-  while IFS=$'\t' read -r name cs; do
+  while IFS=$'\t' read -r name cs dim; do
     label "anim/$name.ppm" "anim/$name.png" +60+50 機頭
+    if [ "$dim" = dim ]; then
+      magick "anim/$name.png" legend/dim.ppm -geometry +67+664 -composite \
+        -font $font -pointsize 26 -fill '#222' -annotate +127+698 '淡綠：本身可投，但旁邊有不可投的格子，飛過去停不準可能投偏' "anim/$name.png"
+    fi
     gif_args+=(-delay "$cs" "anim/$name.png")
   done < anim/frames.txt
   magick -loop 0 "${gif_args[@]}" -layers Optimize anim/2-pit.gif

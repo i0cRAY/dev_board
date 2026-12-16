@@ -26,7 +26,7 @@ for f in scene/*.ppm; do
   label "$f" "${f%.ppm}.png" "$(cat "${f%.ppm}.label")" 機頭
 done
 
-# 圖例：每一項是色塊＋文字，分四欄：拍攝示意、判斷地圖、深度圖、深度圖和地圖都有的
+# 圖例：每一項是色塊＋文字，分三欄，各在拍攝示意、深度圖、判斷地圖的正下方
 cd legend
 text() { magick -background white -font $font -pointsize 28 -fill '#222' label:"$1" "$2"; }
 gap() { magick -size ${1}x10 xc:white "$2"; }
@@ -53,8 +53,8 @@ item zone 推薦點的判斷範圍（內：投放區，外：加外圈）
 title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
 title 拍攝示意 t-scene.png
-title 深度＋地圖 t-both.png
-# 一類一欄：上面是標題，下面一項一行，欄跟欄之間留空
+# 一張圖一欄，排在那張圖的正下方：寬度跟圖一樣（960）、欄跟欄之間 24 px，跟合併版的圖一樣排。
+# 遠近、推薦點、判斷範圍深度圖和地圖都有，兩欄各列一次，每張圖自己的圖例就是完整的
 column() {  # column <輸出> <標題圖> <項目>…
   local out=$1 parts=()
   shift
@@ -62,13 +62,16 @@ column() {  # column <輸出> <標題圖> <項目>…
   magick -background white "${parts[@]}" -gravity west -append "$out"
 }
 magick -size 10x14 xc:white vgap.png
-gap 64 col-gap.png
 column col-scene.png t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png
-column col-map.png t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png
-column col-depth.png t-depth.png item-no_depth.png
-column col-both.png t-both.png item-depth.png item-point.png item-zone.png
-magick -background white col-scene.png col-gap.png col-map.png col-gap.png col-depth.png col-gap.png col-both.png \
-  -gravity north +append -bordercolor white -border 16 ../legend.png
+column col-depth.png t-depth.png item-no_depth.png item-depth.png item-point.png item-zone.png
+column col-map.png t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png item-depth.png item-point.png item-zone.png
+h=0
+for c in col-scene col-depth col-map; do h=$(( $(magick identify -format %h $c.png) > h ? $(magick identify -format %h $c.png) : h )); done
+for c in col-scene col-depth col-map; do
+  magick $c.png -background white -gravity northwest -splice 24x0 -extent 960x$h $c-w.png  # 左邊內縮 24 px
+done
+magick -background white col-scene-w.png \( -size 24x10 xc:white \) col-depth-w.png \( -size 24x10 xc:white \) col-map-w.png \
+  -gravity north +append ../legend.png
 
 # 合併版：拍攝示意、深度圖、判斷地圖由左到右，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂
 cd ..

@@ -1,7 +1,7 @@
 // 展示用：合成深度餵進 DecisionCore 按一次推薦，每個場景畫兩張 PPM（文字由 compose.sh 加）：
 //   map/<場景>.ppm   由上往下看的地圖，機頭朝上，範圍剛好框住深度點：離相機距離的灰階＋可投／不可投半透明＋
 //                    推薦點；沒有深度點的地方（畫面外、被擋住、量不到）畫淡灰斜線
-//   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃點是推薦點
+//   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃點是推薦點（不畫判斷範圍）
 //   scene/<場景>.ppm 拍攝示意圖：從後上方看無人機、場景和相機的視野（用場景的幾何畫，給人看懂場景用）；
 //                    scene/<場景>.label 是「機頭」兩個字的位置
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
@@ -419,16 +419,8 @@ Image render_depth(const Config& config, const Run& r) {
         }
     if (r.suggestion.point) {
         // pixel_u/v 是 RGB 畫面的像素，換到降採樣後的深度再放大
+        // 只標推薦點，不畫判斷範圍：深度圖是透視的，同樣 2.5 m 在屋頂上會比在地面上大，跟地圖的框大小對不起來
         const double k = double(dw) / config.camera.rgb.width * kDepthScale;
-        // 範圍的四邊放在推薦點那塊地面的高度（down_m），投影到深度圖
-        const DropPoint& pt = *r.suggestion.point;
-        const Pose& pose = r.demo->pose;
-        zone_boxes(img, config, pt, [&](double fwd, double rgt) {
-            double n, e;
-            to_world(pose, fwd, rgt, n, e);
-            const CameraPoint c = project(pose, config.camera.depth, n, e, pt.down_m);
-            return std::array<double, 2>{c.u * kDepthScale, c.v * kDepthScale};
-        });
         mark_point(img, (r.suggestion.point->pixel_u + 0.5) * k, (r.suggestion.point->pixel_v + 0.5) * k);
     }
     nose_arrow(img);

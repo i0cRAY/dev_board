@@ -54,7 +54,7 @@ title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
 title 拍攝示意 t-scene.png
 # 一張圖一欄，排在那張圖的正下方：寬度跟圖一樣（960）、欄跟欄之間 24 px，跟合併版的圖一樣排。
-# 遠近、推薦點、判斷範圍深度圖和地圖都有，兩欄各列一次，每張圖自己的圖例就是完整的
+# 遠近、推薦點深度圖和地圖都有，兩欄各列一次，每張圖自己的圖例就是完整的（判斷範圍只有地圖有）
 column() {  # column <輸出> <標題圖> <項目>…
   local out=$1 parts=()
   shift
@@ -63,7 +63,7 @@ column() {  # column <輸出> <標題圖> <項目>…
 }
 magick -size 10x14 xc:white vgap.png
 column col-scene.png t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png
-column col-depth.png t-depth.png item-no_depth.png item-depth.png item-point.png item-zone.png
+column col-depth.png t-depth.png item-no_depth.png item-depth.png item-point.png
 column col-map.png t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png item-depth.png item-point.png item-zone.png
 h=0
 for c in col-scene col-depth col-map; do h=$(( $(magick identify -format %h $c.png) > h ? $(magick identify -format %h $c.png) : h )); done

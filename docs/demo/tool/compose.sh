@@ -62,16 +62,27 @@ column() {  # column <輸出> <標題圖> <項目>…
   magick -background white "${parts[@]}" -gravity west -append "$out"
 }
 magick -size 10x14 xc:white vgap.png
-column col-scene.png t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png
-column col-depth.png t-depth.png item-no_depth.png item-depth.png item-point.png
-column col-map.png t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png item-depth.png item-point.png item-zone.png
-h=0
-for c in col-scene col-depth col-map; do h=$(( $(magick identify -format %h $c.png) > h ? $(magick identify -format %h $c.png) : h )); done
-for c in col-scene col-depth col-map; do
-  magick $c.png -background white -gravity northwest -splice 24x0 -extent 960x$h $c-w.png  # 左邊內縮 24 px
-done
-magick -background white col-scene-w.png \( -size 24x10 xc:white \) col-depth-w.png \( -size 24x10 xc:white \) col-map-w.png \
-  -gravity north +append ../legend.png
+# legend_strip <輸出> <項目清單> [高度]：清單每行「欄 項目」（overlay 寫的 <場景>.items），三欄並排；
+# 給高度時補白到那個高度，每張合併版才會一樣大
+legend_strip() {
+  local out=$1 list=$2 h=${3:-0}
+  for c in scene depth map; do
+    mapfile -t items < <(awk -v c=$c '$1 == c { print "item-" $2 ".png" }' "$list")
+    column col-$c.png t-$c.png "${items[@]}"
+  done
+  if [ "$h" -eq 0 ]; then
+    for c in scene depth map; do h=$(( $(magick identify -format %h col-$c.png) > h ? $(magick identify -format %h col-$c.png) : h )); done
+  fi
+  for c in scene depth map; do
+    magick col-$c.png -background white -gravity northwest -splice 24x0 -extent 960x$h col-$c-w.png  # 左邊內縮 24 px
+  done
+  magick -background white col-scene-w.png \( -size 24x10 xc:white \) col-depth-w.png \( -size 24x10 xc:white \) col-map-w.png \
+    -gravity north +append "$out"
+}
+# 單獨的圖例列全部
+printf '%s\n' 'scene scene_seen' 'scene scene_unseen' 'scene scene_rim' 'depth no_depth' 'depth depth' 'depth point' \
+  'map ok' 'map bad' 'map invalid' 'map unseen' 'map depth' 'map point' 'map zone' > all.items
+legend_strip ../legend.png all.items
 
 # 合併版：拍攝示意、深度圖、判斷地圖由左到右，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂
 cd ..
@@ -79,14 +90,17 @@ mkdir -p combined
 declare -A scene=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m、深 0.6 m 的坑" [3-rocks]="散落 6 顆 0.5 m 高的石頭"
   [4-building]="4 m 高的建築在左邊，離地 9 m" [5-slope-15deg]="15° 斜坡（上限 10°）" [6-invalid-pixels]="中央一塊深度像素無效（0）"
   [7-pit-noise-yaw]="同一個坑＋2 cm 雜訊、機頭轉 30°、俯仰 3°")
+legend_h=$(magick identify -format %h legend.png)
 for f in map/*.png; do
   n=$(basename "$f")
+  # 合併版的圖例只列這個場景有出現的項目，高度補到跟完整的圖例一樣
+  (cd legend && legend_strip "../legend-$n" "${n%.png}.items" "$legend_h")
   w=$(magick identify -format %w "$f")
   magick -background white -font $bold -pointsize 30 -fill '#222' label:"${scene[${n%.png}]}" -gravity west -extent 960x56 h-scene.png
   magick -size ${w}x56 xc:white h-blank.png  # 其他兩欄不放標題，留同樣高度讓三張圖上緣對齊
   magick -background white \( h-scene.png "scene/$n" -append \) \( -size 24x10 xc:white \) \( h-blank.png "depth/$n" -append \) \
     \( -size 24x10 xc:white \) \( h-blank.png "$f" -append \) +append \
-    legend.png -gravity center -append -bordercolor white -border 24 "combined/$n"
+    "legend-$n" -gravity center -append -bordercolor white -border 24 "combined/$n"
 done
 # 搜尋動畫（2-pit）：每張影格左上加「機頭」，再依 frames.txt 的停留時間組成 GIF。
 # frames.txt 每行：檔名、停留時間（1/100 秒），用 tab 分開

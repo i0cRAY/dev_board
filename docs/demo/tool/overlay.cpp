@@ -743,6 +743,33 @@ Image render_scene(const Config& config, const Run& r, std::array<int, 2>& nose_
     return cv.img;
 }
 
+// 合併版的圖例只列這個場景有出現的項目（compose.sh 讀）：每行「欄 項目」，欄是 scene、depth、map。
+// 拍攝示意的三項、遠近的灰階每個場景都有
+void save_legend_items(const Config& config, const Run& r, const std::string& path) {
+    std::ofstream out(path);
+    out << "scene scene_seen\nscene scene_unseen\nscene scene_rim\n";
+    if (std::any_of(r.depth.begin(), r.depth.end(), [](std::uint16_t d) { return d == 0; })) out << "depth no_depth\n";
+    out << "depth depth\n";
+    if (r.suggestion.point) out << "depth point\n";
+    const std::vector<PlaceCheck>& places = r.suggestion.places;
+    if (std::any_of(places.begin(), places.end(), [](const PlaceCheck& p) { return !p.reason; })) out << "map ok\n";
+    if (std::any_of(places.begin(), places.end(), [](const PlaceCheck& p) { return p.reason && *p.reason != SuggestReason::invalid_depth; }))
+        out << "map bad\n";
+    if (std::any_of(places.begin(), places.end(), [](const PlaceCheck& p) { return p.reason == SuggestReason::invalid_depth; }))
+        out << "map invalid\n";
+    // 沒拍到：地圖上有沒有底圖、也沒有搜尋位置的像素（跟 render_map 同一個判斷）
+    const MapFrame f = view_frame(config, r);
+    const std::vector<std::optional<int>> ground = terrain_gray(f, config.camera.depth, r, shade_of(r.depth));
+    const std::vector<const PlaceCheck*> place = place_lookup(f, r.suggestion, SIZE_MAX);
+    for (std::size_t i = 0; i < ground.size(); ++i)
+        if (!ground[i] && !place[i]) {
+            out << "map unseen\n";
+            break;
+        }
+    out << "map depth\n";
+    if (r.suggestion.point) out << "map point\nmap zone\n";
+}
+
 void save_legend(const std::string& dir) {
     constexpr int kSwatch = 48;
     const int ground = (kNearGray + kFarGray) / 2;
@@ -987,6 +1014,7 @@ int main(int argc, char** argv) {
         render_depth(config, r).save(out + "/depth/" + r.demo->name + ".ppm");
         std::array<int, 2> nose{};
         render_scene(config, r, nose).save(out + "/scene/" + r.demo->name + ".ppm");
+        save_legend_items(config, r, out + "/legend/" + r.demo->name + ".items");
         std::ofstream(out + "/scene/" + r.demo->name + ".label") << '+' << nose[0] << '+' << nose[1] << '\n';
         print_result(r);
     }

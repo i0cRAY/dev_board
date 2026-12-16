@@ -9,15 +9,16 @@ cd "$root"
 g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Wshadow -Isrc -isystem third_party \
     docs/demo/tool/overlay.cpp build/pc-release/libsynthetic_depth.a build/pc-release/libdev_board_core.a \
     build/pc-release/libdepth_downsample.a -o "$work/overlay"
-mkdir -p "$work/map" "$work/depth" "$work/legend" "$work/anim"
+mkdir -p "$work/map" "$work/depth" "$work/scene" "$work/legend" "$work/anim"
 "$work/overlay" config/dev_board.json "$work"
 bash docs/demo/tool/compose.sh "$work"
 # 去掉 PNG 裡的建立時間，重跑時沒改東西就不會有 diff
-magick mogrify -strip -define png:exclude-chunk=date,time "$work"/map/*.png "$work"/depth/*.png "$work"/combined/*.png "$work/legend.png"
-mkdir -p docs/demo/map docs/demo/depth docs/demo/combined
+magick mogrify -strip -define png:exclude-chunk=date,time "$work"/map/*.png "$work"/depth/*.png "$work"/scene/*.png "$work"/combined/*.png "$work/legend.png"
+mkdir -p docs/demo/map docs/demo/depth docs/demo/scene docs/demo/combined
 cp "$work"/combined/*.png docs/demo/combined/
 cp "$work"/map/*.png docs/demo/map/
 cp "$work"/depth/*.png docs/demo/depth/
+cp "$work"/scene/*.png docs/demo/scene/
 cp "$work/legend.png" docs/demo/
 mkdir -p docs/demo/animation
 cp "$work/anim/2-pit.gif" docs/demo/animation/

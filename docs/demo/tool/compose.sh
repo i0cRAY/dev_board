@@ -22,6 +22,9 @@ done
 for f in depth/*.ppm; do
   label "$f" "${f%.ppm}.png" +60+50 機頭
 done
+for f in scene/*.ppm; do
+  label "$f" "${f%.ppm}.png" "$(cat "${f%.ppm}.label")" 機頭
+done
 
 # 圖例：每一項是色塊＋文字，分三列：判斷地圖、深度圖、兩張都有的
 cd legend
@@ -35,24 +38,29 @@ item() {  # item <色塊> <右邊的文字> [左邊的文字]
   text "$2" "r-$1.png"
   magick -background white "${parts[@]}" "$1.ppm" g12.png "r-$1.png" g44.png -gravity center +append "item-$1.png"
 }
-title() { magick -background white -font $bold -pointsize 28 -fill '#222' label:"$1" -gravity west -extent 150x70 "$2"; }
+title() { magick -background white -font $bold -pointsize 28 -fill '#222' label:"$1" -gravity west -extent 180x70 "$2"; }
 item ok 可投
 item bad 不可投
 item invalid 深度量不到
 item unseen 沒拍到
 item no_depth 量不到的像素
 item depth 近 '離相機　遠'
+item scene_seen 相機拍到的地面
+item scene_unseen 沒拍到的地面
+item scene_rim 視野邊緣
 item point 推薦點
 item zone 推薦點的判斷範圍（內：投放區，外：加外圈）
 title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
-title 兩張都有 t-both.png
+title 拍攝示意 t-scene.png
+title 深度＋地圖 t-both.png
 magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png -gravity center +append row-map.png
 magick -background white t-depth.png item-no_depth.png -gravity center +append row-depth.png
 magick -background white t-both.png item-depth.png item-point.png item-zone.png -gravity center +append row-both.png
-magick -background white row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
+magick -background white t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png -gravity center +append row-scene.png
+magick -background white row-scene.png row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
 
-# 合併版：左深度圖、右判斷地圖，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂
+# 合併版：拍攝示意、深度圖、判斷地圖由左到右，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂
 cd ..
 mkdir -p combined
 declare -A scene=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m、深 0.6 m 的坑" [3-rocks]="散落 6 顆 0.5 m 高的石頭"
@@ -61,9 +69,10 @@ declare -A scene=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m�
 for f in map/*.png; do
   n=$(basename "$f")
   w=$(magick identify -format %w "$f")
-  magick -background white -font $bold -pointsize 30 -fill '#222' label:"${scene[${n%.png}]}" -gravity west -extent 960x56 h-depth.png
-  magick -size ${w}x56 xc:white h-map.png  # 右邊不放標題，留同樣高度讓兩張圖上緣對齊
-  magick -background white \( h-depth.png "depth/$n" -append \) \( -size 24x10 xc:white \) \( h-map.png "$f" -append \) +append \
+  magick -background white -font $bold -pointsize 30 -fill '#222' label:"${scene[${n%.png}]}" -gravity west -extent 960x56 h-scene.png
+  magick -size ${w}x56 xc:white h-blank.png  # 其他兩欄不放標題，留同樣高度讓三張圖上緣對齊
+  magick -background white \( h-scene.png "scene/$n" -append \) \( -size 24x10 xc:white \) \( h-blank.png "depth/$n" -append \) \
+    \( -size 24x10 xc:white \) \( h-blank.png "$f" -append \) +append \
     legend.png -gravity center -append -bordercolor white -border 24 "combined/$n"
 done
 # 搜尋動畫（2-pit）：每張影格左上加「機頭」，再依 frames.txt 的停留時間組成 GIF。

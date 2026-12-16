@@ -2,9 +2,12 @@
 //   map/<場景>.ppm   由上往下看的地圖，機頭朝上，範圍剛好框住深度點：離相機距離的灰階＋可投／不可投半透明＋
 //                    推薦點；沒有深度點的地方（畫面外、被擋住、量不到）畫淡灰斜線
 //   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃點是推薦點
+//   scene/<場景>.ppm 拍攝示意圖：從後上方看無人機、場景和相機的視野（用場景的幾何畫，給人看懂場景用）；
+//                    scene/<場景>.label 是「機頭」兩個字的位置
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
 // 只用公開介面（DecisionCore、Config）和 synthetic。地圖只畫開發板拿得到的資訊（深度幀、姿態、核心的輸出），
-// 不用場景的幾何：要模擬連 Gazebo 時，開發板只收得到深度。場景只用來產生合成深度。
+// 不用場景的幾何：要模擬連 Gazebo 時，開發板只收得到深度。場景只用來產生合成深度和畫拍攝示意圖。
+// 檔案超過 800 行（A-7）沒拆：展示工具不在 CMake 裡，make.sh 一行 g++ 編一個檔最簡單，畫圖的小工具也都是檔案內部用的。
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -432,6 +435,322 @@ Image render_depth(const Config& config, const Run& r) {
     return img;
 }
 
+// ===== 拍攝示意圖 =====
+// 從斜後方往下看的立體示意：地面、凸起、坑、無人機、相機的視野。這張是給人看懂場景用的，
+// 直接用場景的幾何畫，不是開發板拿得到的資訊（判斷地圖才是）。
+// 地面塗淡藍的地方是相機拍到的：跟判斷地圖一樣，深度幀在那個像素量到的距離跟地面點一樣才算。
+// 座標：P = (right, forward, up)，機身水平座標加往上（公尺，up 相對世界 down = 0），右手系
+
+bool inside(const synthetic::Footprint& f, double n, double e) {
+    return n >= f.north_min_m && n <= f.north_max_m && e >= f.east_min_m && e <= f.east_max_m;
+}
+
+// 跟 synthetic 一樣：坑和凸起都是相對傾斜地面的高度，凸起蓋過坑
+double ground_up_m(const Scene& sc, double n, double e) {
+    double rel = 0.0;
+    for (const synthetic::Pit& p : sc.pits)
+        if (inside(p.footprint, n, e)) rel = -p.depth_m;
+    for (const synthetic::Block& b : sc.blocks)
+        if (inside(b.footprint, n, e)) rel = b.height_m;
+    return sc.rise_per_north * n + sc.rise_per_east * e + rel;
+}
+
+Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+Vec3 unit(const Vec3& a) {
+    const double l = std::sqrt(dot(a, a));
+    return {a[0] / l, a[1] / l, a[2] / l};
+}
+
+struct SceneView {
+    const Run& r;
+    const Intrinsics& k;
+    double ground(double rgt, double fwd) const {
+        double n, e;
+        to_world(r.demo->pose, fwd, rgt, n, e);
+        return ground_up_m(r.demo->scene, n, e);
+    }
+    Vec3 camera() const { return {0.0, 0.0, -r.demo->pose.down_m}; }
+    // 深度圖上 (u, v) 的射線，從相機往前走到碰到地面（含凸起、坑）。示意用，每 2 cm 走一步，
+    // 回傳碰到前的最後一點（在面的上方一點點，畫線時才不會被那個面擋住）
+    Vec3 cast(double u, double v) const {
+        const double x = (u - k.cx) / k.fx, y = (v - k.cy) / k.fy;
+        const Vec3 d = to_ned(r.demo->pose, {-y, x, 1.0});
+        const double yaw = r.demo->pose.yaw;
+        const Vec3 dir = unit({-std::sin(yaw) * d[0] + std::cos(yaw) * d[1], std::cos(yaw) * d[0] + std::sin(yaw) * d[1], -d[2]});
+        constexpr double kStepM = 0.02, kMaxM = 60.0;
+        Vec3 p = camera();
+        for (double t = kStepM; t < kMaxM; t += kStepM) {
+            const Vec3 next{camera()[0] + dir[0] * t, camera()[1] + dir[1] * t, camera()[2] + dir[2] * t};
+            if (next[2] <= ground(next[0], next[1])) break;
+            p = next;
+        }
+        return p;
+    }
+    // 地面點有沒有拍到：投影到深度圖，那個像素量到的距離跟它差不多
+    bool seen(const Vec3& p) const {
+        double n, e;
+        to_world(r.demo->pose, p[1], p[0], n, e);
+        const CameraPoint c = project(r.demo->pose, k, n, e, -p[2]);
+        if (c.z_m <= 0.0 || c.u < 0.0 || c.v < 0.0 || c.u >= k.width || c.v >= k.height) return false;
+        const double d = r.depth[static_cast<std::size_t>(static_cast<int>(c.v) * k.width + static_cast<int>(c.u))] / 1000.0;
+        constexpr double kSameM = 0.15;  // 比 7-pit 的 2 cm 雜訊大，比最矮的障礙物 0.5 m 小
+        return d > 0.0 && std::abs(d - c.z_m) < kSameM;
+    }
+};
+
+// 觀看的相機：從 target 的後上方看過去，透視投影；fit 之後把指定的點都放進畫面
+struct Viewer {
+    Vec3 eye, dir, right, up;
+    double s = 1.0, ox = 0.0, oy = 0.0;
+    Viewer(const Vec3& target, double dist) {
+        eye = {target[0], target[1] - dist, target[2] + 0.85 * dist};  // 正後方，機頭朝畫面裡面，跟地圖的方向一致
+        dir = unit(sub(target, eye));
+        right = unit(cross(dir, {0.0, 0.0, 1.0}));
+        up = cross(right, dir);
+    }
+    // 螢幕座標（像素）和離觀看點的深度
+    Vec3 to_screen(const Vec3& p) const {
+        const Vec3 v = sub(p, eye);
+        const double z = dot(v, dir);
+        return {ox + s * dot(v, right) / z, oy - s * dot(v, up) / z, z};
+    }
+    void fit(const std::vector<Vec3>& pts, int w, int h) {
+        s = 1.0, ox = 0.0, oy = 0.0;
+        double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+        for (const Vec3& p : pts) {
+            const Vec3 q = to_screen(p);
+            x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
+        }
+        constexpr double kFill = 0.9;
+        s = kFill * std::min(w / (x1 - x0), h / (y1 - y0));
+        ox = w / 2.0 - s * (x0 + x1) / 2;
+        oy = h / 2.0 - s * (y0 + y1) / 2;
+    }
+};
+
+struct Canvas {
+    Image img;
+    std::vector<double> zbuf;
+    const Viewer& view;
+    Canvas(int w, int h, const Viewer& v) : img(w, h, kWhite), zbuf(static_cast<std::size_t>(w * h), 1e18), view(v) {}
+    void triangle(const Vec3& a3, const Vec3& b3, const Vec3& c3, Rgb color) {
+        const Vec3 a = view.to_screen(a3), b = view.to_screen(b3), c = view.to_screen(c3);
+        const double area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if (area == 0.0) return;
+        const int x0 = std::max(0, static_cast<int>(std::floor(std::min({a[0], b[0], c[0]}))));
+        const int x1 = std::min(img.w - 1, static_cast<int>(std::ceil(std::max({a[0], b[0], c[0]}))));
+        const int y0 = std::max(0, static_cast<int>(std::floor(std::min({a[1], b[1], c[1]}))));
+        const int y1 = std::min(img.h - 1, static_cast<int>(std::ceil(std::max({a[1], b[1], c[1]}))));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const double px = x + 0.5, py = y + 0.5;
+                const double wa = ((b[0] - px) * (c[1] - py) - (c[0] - px) * (b[1] - py)) / area;
+                const double wb = ((c[0] - px) * (a[1] - py) - (a[0] - px) * (c[1] - py)) / area;
+                const double wc = 1.0 - wa - wb;
+                if (wa < 0.0 || wb < 0.0 || wc < 0.0) continue;
+                const double z = wa * a[2] + wb * b[2] + wc * c[2];
+                const std::size_t i = static_cast<std::size_t>(y * img.w + x);
+                if (z >= zbuf[i]) continue;
+                zbuf[i] = z;
+                img.set(x, y, color);
+            }
+    }
+    // 3D 線段：被擋住的部分畫淡一點（hidden 是那時候混白色的比例，1 = 不畫）
+    void line(const Vec3& p, const Vec3& q, double radius, Rgb color, double hidden = 0.75, double dash_px = 0.0) {
+        const Vec3 a = view.to_screen(p), b = view.to_screen(q);
+        const int n = std::max(1, static_cast<int>(std::hypot(b[0] - a[0], b[1] - a[1])));
+        for (int i = 0; i <= n; ++i) {
+            if (dash_px > 0.0 && std::fmod(i, 2 * dash_px) >= dash_px) continue;
+            const double t = double(i) / n;
+            const Vec3 m = {p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t};
+            const Vec3 s = view.to_screen(m);
+            const int x = static_cast<int>(s[0]), y = static_cast<int>(s[1]);
+            if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+            constexpr double kBias = 0.003;  // 線在面上時不要被那個面自己擋住
+            const bool visible = s[2] <= zbuf[static_cast<std::size_t>(y * img.w + x)] * (1 + kBias);
+            if (!visible && hidden >= 1.0) continue;
+            img.dot(s[0], s[1], radius, visible ? color : mix(color, kWhite, hidden));
+        }
+    }
+};
+
+constexpr Rgb kGroundColor{214, 200, 170};
+constexpr Rgb kBlockColor{160, 160, 165};
+constexpr Rgb kPitColor{150, 118, 85};
+constexpr Rgb kSeenTint{110, 170, 235};
+constexpr Rgb kViewLine{25, 105, 200};
+constexpr double kSeenMix = 0.45;
+
+Rgb lit(Rgb c, const Vec3& n) {
+    const Vec3 light = unit({-0.45, -0.35, 0.82});  // 左前上方的光
+    const double k = 0.55 + 0.45 * std::max(0.0, dot(n, light));
+    return {static_cast<std::uint8_t>(c.r * k), static_cast<std::uint8_t>(c.g * k), static_cast<std::uint8_t>(c.b * k)};
+}
+
+// 拍攝示意圖，另外回傳「機頭」兩個字要放的位置（compose.sh 加字）
+Image render_scene(const Config& config, const Run& r, std::array<int, 2>& nose_label) {
+    const Intrinsics& k = config.camera.depth;
+    const SceneView sv{r, k};
+    // 視野邊緣：沿著深度圖四邊每 2 個像素打一條射線
+    std::vector<Vec3> rim;
+    for (int i = 0; i < k.width; i += 2) rim.push_back(sv.cast(i, 0));
+    for (int i = 0; i < k.height; i += 2) rim.push_back(sv.cast(k.width, i));
+    for (int i = k.width; i > 0; i -= 2) rim.push_back(sv.cast(i, k.height));
+    for (int i = k.height; i > 0; i -= 2) rim.push_back(sv.cast(0, i));
+    double r0 = 1e9, r1 = -1e9, f0 = 1e9, f1 = -1e9;
+    for (const Vec3& p : rim) r0 = std::min(r0, p[0]), r1 = std::max(r1, p[0]), f0 = std::min(f0, p[1]), f1 = std::max(f1, p[1]);
+    constexpr double kMarginM = 1.5;
+    r0 -= kMarginM, r1 += kMarginM, f0 -= kMarginM, f1 += kMarginM;
+    const Vec3 cam = sv.camera();
+    const Vec3 target{(r0 + r1) / 2, (f0 + f1) / 2, sv.ground((r0 + r1) / 2, (f0 + f1) / 2)};
+    Viewer view(target, 2.2 * std::max({r1 - r0, f1 - f0, cam[2] - target[2]}));
+    constexpr double kHeadroomM = 2.5;  // 無人機上面留給機頭箭頭和「機頭」兩個字
+    std::vector<Vec3> frame{{cam[0], cam[1] + 2.0, cam[2] + kHeadroomM}};
+    for (const double rr : {r0, r1})
+        for (const double ff : {f0, f1}) frame.push_back({rr, ff, sv.ground(rr, ff)});
+    const int w = k.width * kDepthScale, h = k.height * kDepthScale;
+    view.fit(frame, w, h);
+    Canvas cv(w, h, view);
+
+    // 面切成 ≤ 5 cm 的小格畫，每格照中心有沒有拍到決定要不要塗淡藍。牆不塗：深度像素比 5 cm 大，
+    // 斜看的牆一格拍到一格沒拍到，會變成雜點
+    constexpr double kGridM = 0.05;
+    auto quad = [&](const Vec3& p00, const Vec3& p10, const Vec3& p11, const Vec3& p01, Rgb base, bool tint = true) {
+        Vec3 nrm = unit(cross(sub(p10, p00), sub(p01, p00)));
+        if (dot(nrm, sub(view.eye, p00)) < 0) nrm = {-nrm[0], -nrm[1], -nrm[2]};
+        const Rgb plain = lit(base, nrm), tinted = lit(mix(base, kSeenTint, kSeenMix), nrm);
+        const int nu = std::max(1, static_cast<int>(std::ceil(std::sqrt(dot(sub(p10, p00), sub(p10, p00))) / kGridM)));
+        const int nv = std::max(1, static_cast<int>(std::ceil(std::sqrt(dot(sub(p01, p00), sub(p01, p00))) / kGridM)));
+        auto at = [&](double u, double v) {
+            Vec3 q;
+            for (std::size_t c = 0; c < 3; ++c)
+                q[c] = (1 - u) * (1 - v) * p00[c] + u * (1 - v) * p10[c] + u * v * p11[c] + (1 - u) * v * p01[c];
+            return q;
+        };
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                const Vec3 a = at(double(i) / nu, double(j) / nv), b = at(double(i + 1) / nu, double(j) / nv);
+                const Vec3 c = at(double(i + 1) / nu, double(j + 1) / nv), d = at(double(i) / nu, double(j + 1) / nv);
+                const Rgb col = tint && sv.seen(at((i + 0.5) / nu, (j + 0.5) / nv)) ? tinted : plain;
+                cv.triangle(a, b, c, col);
+                cv.triangle(a, c, d, col);
+            }
+    };
+    const Pose& pose = r.demo->pose;
+    const Scene& sc = r.demo->scene;
+    auto plane = [&](double rgt, double fwd) {
+        double n, e;
+        to_world(pose, fwd, rgt, n, e);
+        return sc.rise_per_north * n + sc.rise_per_east * e;
+    };
+    // footprint 的四個角（機身水平座標），照順序繞一圈
+    auto corners = [&](const synthetic::Footprint& fp) {
+        std::array<Vec3, 4> out;
+        const double ns[4] = {fp.north_min_m, fp.north_max_m, fp.north_max_m, fp.north_min_m};
+        const double es[4] = {fp.east_min_m, fp.east_min_m, fp.east_max_m, fp.east_max_m};
+        for (std::size_t i = 0; i < 4; ++i) {
+            const double dn = ns[i] - pose.north_m, de = es[i] - pose.east_m;
+            const double fwd = std::cos(pose.yaw) * dn + std::sin(pose.yaw) * de;
+            const double rgt = -std::sin(pose.yaw) * dn + std::cos(pose.yaw) * de;
+            out[i] = {rgt, fwd, plane(rgt, fwd)};
+        }
+        return out;
+    };
+    auto shifted = [](const std::array<Vec3, 4>& c, double dz) {
+        std::array<Vec3, 4> out = c;
+        for (Vec3& p : out) p[2] += dz;
+        return out;
+    };
+    // 地面（傾斜平面）：四個角都在坑裡的小格不畫，坑口才看得到坑底
+    const int nr = static_cast<int>(std::ceil((r1 - r0) / kGridM)), nf = static_cast<int>(std::ceil((f1 - f0) / kGridM));
+    for (int i = 0; i < nr; ++i)
+        for (int j = 0; j < nf; ++j) {
+            const double ra = r0 + i * kGridM, rb = ra + kGridM, fa = f0 + j * kGridM, fb = fa + kGridM;
+            bool hole = false;
+            for (const synthetic::Pit& pit : sc.pits) {
+                bool all = true;
+                for (const auto& c : {std::array<double, 2>{ra, fa}, {rb, fa}, {rb, fb}, {ra, fb}}) {
+                    double n, e;
+                    to_world(pose, c[1], c[0], n, e);
+                    all = all && inside(pit.footprint, n, e);
+                }
+                hole = hole || all;
+            }
+            if (!hole) quad({ra, fa, plane(ra, fa)}, {rb, fa, plane(rb, fa)}, {rb, fb, plane(rb, fb)}, {ra, fb, plane(ra, fb)}, kGroundColor);
+        }
+    // 坑：坑底和四面牆
+    for (const synthetic::Pit& pit : sc.pits) {
+        const std::array<Vec3, 4> top = corners(pit.footprint), bottom = shifted(top, -pit.depth_m);
+        quad(bottom[0], bottom[1], bottom[2], bottom[3], kPitColor);
+        for (std::size_t i = 0; i < 4; ++i) quad(top[i], top[(i + 1) % 4], bottom[(i + 1) % 4], bottom[i], kPitColor, false);
+    }
+    // 凸起：頂面和四面牆，牆從地面往上（凸起和坑不重疊時就夠了，展示的場景都是這樣）
+    for (const synthetic::Block& bl : sc.blocks) {
+        const std::array<Vec3, 4> base = corners(bl.footprint), roof = shifted(base, bl.height_m);
+        quad(roof[0], roof[1], roof[2], roof[3], kBlockColor);
+        for (std::size_t i = 0; i < 4; ++i) quad(base[i], base[(i + 1) % 4], roof[(i + 1) % 4], roof[i], kBlockColor, false);
+    }
+
+    // 地面每 1 m 一條淡淡的格線，看得出遠近和斜坡；被凸起擋住、在坑口上的部分不畫
+    constexpr double kLineLiftM = 0.01;
+    const Rgb grid_color = mix(kGroundColor, kBlack, 0.25);
+    for (double rr = std::ceil(r0); rr <= r1; rr += 1.0)
+        for (double ff = f0; ff < f1; ff += kGridM)
+            if (sv.ground(rr, ff) > plane(rr, ff) - kLineLiftM)
+                cv.line({rr, ff, plane(rr, ff) + kLineLiftM}, {rr, ff + kGridM, plane(rr, ff + kGridM) + kLineLiftM}, 0.6, grid_color, 1.0);
+    for (double ff = std::ceil(f0); ff <= f1; ff += 1.0)
+        for (double rr = r0; rr < r1; rr += kGridM)
+            if (sv.ground(rr, ff) > plane(rr, ff) - kLineLiftM)
+                cv.line({rr, ff, plane(rr, ff) + kLineLiftM}, {rr + kGridM, ff, plane(rr + kGridM, ff) + kLineLiftM}, 0.6, grid_color, 1.0);
+
+    // 無人機：機身中心的扁盒子（只轉 yaw，3° 的俯仰看不出來），上面一條往機頭的箭頭
+    constexpr double kBodyM = 0.6, kBodyThickM = 0.15;
+    const std::array<Vec3, 8> box{{{cam[0] - kBodyM, cam[1] - kBodyM, cam[2]},
+                                   {cam[0] + kBodyM, cam[1] - kBodyM, cam[2]},
+                                   {cam[0] + kBodyM, cam[1] + kBodyM, cam[2]},
+                                   {cam[0] - kBodyM, cam[1] + kBodyM, cam[2]},
+                                   {cam[0] - kBodyM, cam[1] - kBodyM, cam[2] + kBodyThickM},
+                                   {cam[0] + kBodyM, cam[1] - kBodyM, cam[2] + kBodyThickM},
+                                   {cam[0] + kBodyM, cam[1] + kBodyM, cam[2] + kBodyThickM},
+                                   {cam[0] - kBodyM, cam[1] + kBodyM, cam[2] + kBodyThickM}}};
+    constexpr int kFaces[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+    for (const auto& f : kFaces) {
+        const Vec3& a = box[static_cast<std::size_t>(f[0])];
+        const Vec3& b = box[static_cast<std::size_t>(f[1])];
+        const Vec3& c = box[static_cast<std::size_t>(f[2])];
+        const Vec3& d = box[static_cast<std::size_t>(f[3])];
+        Vec3 nrm = unit(cross(sub(b, a), sub(c, a)));
+        if (dot(nrm, sub(view.eye, a)) < 0) nrm = {-nrm[0], -nrm[1], -nrm[2]};
+        cv.triangle(a, b, c, lit({60, 60, 64}, nrm));
+        cv.triangle(a, c, d, lit({60, 60, 64}, nrm));
+    }
+    // 離地高度：無人機正下方的虛線
+    cv.line(cam, {cam[0], cam[1], sv.ground(cam[0], cam[1])}, 1.5, {90, 90, 90}, 0.75, 6.0);
+    // 視野：四個角的射線和拍到的範圍的外緣
+    for (const auto& c : {std::array<double, 2>{0.0, 0.0}, {double(k.width), 0.0}, {double(k.width), double(k.height)},
+                          {0.0, double(k.height)}})
+        cv.line(cam, sv.cast(c[0], c[1]), 1.5, kViewLine);
+    for (std::size_t i = 0; i < rim.size(); ++i) cv.line(rim[i], rim[(i + 1) % rim.size()], 2.0, kViewLine);
+    // 機頭箭頭：白線黑邊，從機身中心往前 2 m
+    constexpr double kNoseM = 2.0, kHeadM = 0.6;
+    const double top = cam[2] + kBodyThickM;
+    const Vec3 tip{cam[0], cam[1] + kNoseM, top};
+    for (int pass = 0; pass < 2; ++pass) {
+        const double rad = pass == 0 ? 4.5 : 2.5;
+        const Rgb c = pass == 0 ? kBlack : kWhite;
+        cv.line({cam[0], cam[1], top}, tip, rad, c, 0.0);
+        cv.line(tip, {cam[0] - kHeadM, cam[1] + kNoseM - kHeadM, top}, rad, c, 0.0);
+        cv.line(tip, {cam[0] + kHeadM, cam[1] + kNoseM - kHeadM, top}, rad, c, 0.0);
+    }
+    const Vec3 tip_px = view.to_screen(tip);
+    nose_label = {static_cast<int>(tip_px[0]) + 34, static_cast<int>(tip_px[1]) + 18};  // 箭頭右邊，不要壓到箭頭
+    return cv.img;
+}
+
 void save_legend(const std::string& dir) {
     constexpr int kSwatch = 48;
     const int ground = (kNearGray + kFarGray) / 2;
@@ -456,6 +775,13 @@ void save_legend(const std::string& dir) {
         for (int x = 0; x < kSwatch; ++x)
             if (unseen_hatch(x, y) || x == 0 || y == 0 || x == kSwatch - 1 || y == kSwatch - 1) unseen.set(x, y, kUnseenLine);
     unseen.save(dir + "/unseen.ppm");
+    // 拍攝示意圖：拍到的地面、沒拍到的地面（照示意圖的光照，正上方的光）、視野邊緣
+    const Vec3 up{0.0, 0.0, 1.0};
+    Image(kSwatch, kSwatch, lit(mix(kGroundColor, kSeenTint, kSeenMix), up)).save(dir + "/scene_seen.ppm");
+    Image(kSwatch, kSwatch, lit(kGroundColor, up)).save(dir + "/scene_unseen.ppm");
+    Image rim(kSwatch, kSwatch, kWhite);
+    rim.rect(0, kSwatch / 2 - 2, kSwatch, 4, kViewLine);
+    rim.save(dir + "/scene_rim.ppm");
     Image zone(64, 64, gray(ground));
     const DropPoint center{0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::nullopt};
     // 圖例用 1 m = 22 px，外框剛好放進 64 px
@@ -656,7 +982,7 @@ std::vector<Demo> demos() {
 
 int main(int argc, char** argv) {
     if (argc != 3) {
-        std::fprintf(stderr, "usage: overlay <config> <out_dir>（out_dir 底下要先有 map/ depth/ legend/）\n");
+        std::fprintf(stderr, "usage: overlay <config> <out_dir>（out_dir 底下要先有 map/ depth/ scene/ legend/）\n");
         return 2;
     }
     const Config config = load_config(argv[1]);
@@ -667,6 +993,9 @@ int main(int argc, char** argv) {
     for (const Run& r : runs) {
         render_map(config, r).save(out + "/map/" + r.demo->name + ".ppm");
         render_depth(config, r).save(out + "/depth/" + r.demo->name + ".ppm");
+        std::array<int, 2> nose{};
+        render_scene(config, r, nose).save(out + "/scene/" + r.demo->name + ".ppm");
+        std::ofstream(out + "/scene/" + r.demo->name + ".label") << '+' << nose[0] << '+' << nose[1] << '\n';
         print_result(r);
     }
     save_legend(out + "/legend");

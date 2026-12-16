@@ -858,20 +858,24 @@ struct Frame {
     int centiseconds;
 };
 
-// 滑框：等速，每張推進一樣多的位置、停一樣久，最後一張停在全部判完
+// 滑框：前 kSlowPlaces 個位置一個一張慢慢走，讓人看出每個位置都判一次；之後等速，
+// 每張推進一樣多的位置、停一樣久，最後一張停在全部判完
 std::vector<Frame> sweep_frames(const DropSuggestion& s) {
-    constexpr std::size_t kSweepFrames = 60;
-    constexpr int kSweepCs = 20, kDoneCs = 150;
+    constexpr std::size_t kSlowPlaces = 5, kSweepFrames = 60;
+    constexpr int kSlowCs = 60, kSweepCs = 20, kDoneCs = 150;
     const std::size_t n = s.places.size();
-    const std::size_t step = (n + kSweepFrames - 1) / kSweepFrames;
     std::vector<Frame> out;
-    for (std::size_t shown = step; shown < n; shown += step) {
+    auto add = [&](std::size_t shown, int cs) {
         MapView v;
         v.shown = shown;
         v.box = shown - 1;
         v.show_point = false;
-        out.push_back({v, kSweepCs});
-    }
+        out.push_back({v, cs});
+    };
+    const std::size_t slow = std::min(kSlowPlaces, n);
+    for (std::size_t i = 1; i <= slow; ++i) add(i, kSlowCs);
+    const std::size_t step = (n - slow + kSweepFrames - 1) / kSweepFrames;
+    for (std::size_t shown = slow + step; shown < n; shown += step) add(shown, kSweepCs);
     MapView done;
     done.show_point = false;
     out.push_back({done, kDoneCs});

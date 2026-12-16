@@ -1,6 +1,6 @@
 // 展示用：合成深度餵進 DecisionCore 按一次推薦，每個場景畫兩張 PPM（文字由 compose.sh 加）：
 //   map/<場景>.ppm   由上往下看的地圖，機頭朝上，範圍剛好框住深度點：離相機距離的灰階＋可投／不可投半透明＋
-//                    推薦點；沒有深度點的地方（畫面外、被擋住、量不到）留白
+//                    推薦點；沒有深度點的地方（畫面外、被擋住、量不到）畫淡灰斜線
 //   depth/<場景>.ppm 降採樣後的深度，越近越亮（每張各自拉伸），量不到的像素是橘色，黃點是推薦點
 // 另外輸出圖例用的色塊 legend/*.ppm，跟地圖用同一套畫法，顏色才會一致。
 // 只用公開介面（DecisionCore、Config）和 synthetic。地圖只畫開發板拿得到的資訊（深度幀、姿態、核心的輸出），
@@ -105,6 +105,11 @@ Rgb grid_line(Rgb c) { return mix(c, kBlack, 0.45); }
 
 // 斜線：深度量不到的位置
 bool hatch(int x, int y) { return ((x - y) % 14 + 14) % 14 < 3; }
+
+// 沒拍到（沒有深度點）的地方：白底上淡灰色的細斜線，方向跟 hatch 相反，
+// 不會跟「深度量不到」的紅底斜線搞混，也跟很亮的屋頂分得開
+constexpr Rgb kUnseenLine{190, 190, 190};
+bool unseen_hatch(int x, int y) { return (x + y) % 10 < 2; }
 
 // 推薦點：只標位置的小黃點，大小沒有意義（範圍由 zone_boxes 的黃框表示）
 void mark_point(Image& img, double x, double y) {
@@ -375,7 +380,8 @@ Image render_map(const Config& config, const Run& r, const MapView& view = {}) {
             const std::size_t i = static_cast<std::size_t>(y * f.w + x);
             const PlaceCheck* p = place[i];
             if (!p) {
-                if (ground[i]) img.set(x, y, gray(*ground[i]));  // 沒有深度點的留白
+                if (ground[i]) img.set(x, y, gray(*ground[i]));
+                else if (unseen_hatch(x, y)) img.set(x, y, kUnseenLine);  // 沒有深度點
                 continue;
             }
             // 搜尋位置是核心的輸出，底下沒有深度點（量不到的像素、被擋住）也照樣塗，用中間的灰階疊色
@@ -445,6 +451,11 @@ void save_legend(const std::string& dir) {
     cells(tint(ground, kGreen), false, "ok");
     cells(tint(ground, kRed), false, "bad");
     cells(tint(ground, kRed), true, "invalid");
+    Image unseen(kSwatch, kSwatch, kWhite);
+    for (int y = 0; y < kSwatch; ++y)
+        for (int x = 0; x < kSwatch; ++x)
+            if (unseen_hatch(x, y) || x == 0 || y == 0 || x == kSwatch - 1 || y == kSwatch - 1) unseen.set(x, y, kUnseenLine);
+    unseen.save(dir + "/unseen.ppm");
     Image zone(64, 64, gray(ground));
     const DropPoint center{0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::nullopt};
     // 圖例用 1 m = 22 px，外框剛好放進 64 px

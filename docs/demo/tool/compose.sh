@@ -26,7 +26,7 @@ for f in scene/*.ppm; do
   label "$f" "${f%.ppm}.png" "$(cat "${f%.ppm}.label")" 機頭
 done
 
-# 圖例：每一項是色塊＋文字，分三列：判斷地圖、深度圖、兩張都有的
+# 圖例：每一項是色塊＋文字，分四欄：拍攝示意、判斷地圖、深度圖、深度圖和地圖都有的
 cd legend
 text() { magick -background white -font $font -pointsize 28 -fill '#222' label:"$1" "$2"; }
 gap() { magick -size ${1}x10 xc:white "$2"; }
@@ -54,11 +54,21 @@ title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
 title 拍攝示意 t-scene.png
 title 深度＋地圖 t-both.png
-magick -background white t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png -gravity center +append row-map.png
-magick -background white t-depth.png item-no_depth.png -gravity center +append row-depth.png
-magick -background white t-both.png item-depth.png item-point.png item-zone.png -gravity center +append row-both.png
-magick -background white t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png -gravity center +append row-scene.png
-magick -background white row-scene.png row-map.png row-depth.png row-both.png -gravity west -append -bordercolor white -border 16 ../legend.png
+# 一類一欄：上面是標題，下面一項一行，欄跟欄之間留空
+column() {  # column <輸出> <標題圖> <項目>…
+  local out=$1 parts=()
+  shift
+  for p in "$@"; do parts+=("$p" vgap.png); done
+  magick -background white "${parts[@]}" -gravity west -append "$out"
+}
+magick -size 10x14 xc:white vgap.png
+gap 64 col-gap.png
+column col-scene.png t-scene.png item-scene_seen.png item-scene_unseen.png item-scene_rim.png
+column col-map.png t-map.png item-ok.png item-bad.png item-invalid.png item-unseen.png
+column col-depth.png t-depth.png item-no_depth.png
+column col-both.png t-both.png item-depth.png item-point.png item-zone.png
+magick -background white col-scene.png col-gap.png col-map.png col-gap.png col-depth.png col-gap.png col-both.png \
+  -gravity north +append -bordercolor white -border 16 ../legend.png
 
 # 合併版：拍攝示意、深度圖、判斷地圖由左到右，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂
 cd ..

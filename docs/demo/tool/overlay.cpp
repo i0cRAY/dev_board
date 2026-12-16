@@ -647,6 +647,10 @@ int main(int argc, char** argv) {
         render_map(config, r).save(out + "/map/" + r.demo->name + ".ppm");
         render_depth(config, r).save(out + "/depth/" + r.demo->name + ".ppm");
         print_result(r);
+        // 合併版的圖例只列這個場景有的障礙物（compose.sh 讀），沒有就是空檔
+        std::ofstream items(out + "/legend/" + r.demo->name + ".items");
+        if (!r.demo->scene.blocks.empty()) items << "block\n";
+        if (!r.demo->scene.pits.empty()) items << "pit\n";
     }
     save_legend(out + "/legend");
     for (const Run& r : runs)

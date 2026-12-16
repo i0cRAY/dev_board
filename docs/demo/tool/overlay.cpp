@@ -882,7 +882,8 @@ std::vector<Frame> sweep_frames(const DropSuggestion& s) {
     return out;
 }
 
-// 選點（§8.4）：先把周圍一圈不全合格的綠格變淡，再只留排第一的，最後標出推薦點
+// 選點（§8.4）：先把周圍一圈不全合格的綠格變淡，再框出排第一的，最後標出推薦點。
+// 淡綠從頭到尾只代表 margin 沒滿分；滿分但比較遠的不再變淡，免得同一個顏色前後意思不同
 std::vector<Frame> choose_frames(const DropSuggestion& s, const std::vector<int>& margin, const std::vector<std::size_t>& rank,
                                  int full_margin) {
     constexpr int kStepCs = 300;
@@ -892,7 +893,6 @@ std::vector<Frame> choose_frames(const DropSuggestion& s, const std::vector<int>
     v.dimmed.assign(s.places.size(), 0);
     for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && margin[i] < full_margin;
     out.push_back({v, kStepCs});
-    for (std::size_t i = 0; i < s.places.size(); ++i) v.dimmed[i] = !s.places[i].reason && i != rank.front();
     v.box = rank.front();
     out.push_back({v, kStepCs});
     v.box.reset();

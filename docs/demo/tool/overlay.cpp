@@ -754,6 +754,7 @@ void save_legend_items(const Config& config, const Run& r, const std::string& pa
     out << "depth depth\n";
     if (r.suggestion.point) out << "depth point\n";
     const std::vector<PlaceCheck>& places = r.suggestion.places;
+    if (!places.empty()) out << "map cell\n";
     if (std::any_of(places.begin(), places.end(), [](const PlaceCheck& p) { return !p.reason; })) out << "map ok\n";
     if (std::any_of(places.begin(), places.end(), [](const PlaceCheck& p) { return p.reason && *p.reason != SuggestReason::invalid_depth; }))
         out << "map bad\n";
@@ -791,7 +792,13 @@ void save_legend(const std::string& dir) {
     cells(tint(ground, kGreen), false, "ok");
     cells(tint(ground, kRed), false, "bad");
     cells(tint(ground, kRed), true, "invalid");
-    cells(mix(tint(ground, kGreen), kWhite, kDimMix), false, "dim");  // 只給搜尋動畫的說明用
+    cells(mix(tint(ground, kGreen), kWhite, kDimMix), false, "dim");
+    // 一格是什麼：一格＋中心的黑點（投放區中心）
+    Image cell(kSwatch, kSwatch, gray(ground));
+    for (int i = 0; i < kSwatch; ++i)
+        for (const auto [x, y] : {std::array<int, 2>{i, 0}, {i, kSwatch - 1}, {0, i}, {kSwatch - 1, i}}) cell.set(x, y, grid_line(gray(ground)));
+    cell.dot(kSwatch / 2.0, kSwatch / 2.0, 4.0, kBlack);
+    cell.save(dir + "/cell.ppm");  // 只給搜尋動畫的說明用
     Image unseen(kSwatch, kSwatch, kWhite);
     for (int y = 0; y < kSwatch; ++y)
         for (int x = 0; x < kSwatch; ++x)

@@ -39,6 +39,7 @@ item() {  # item <色塊> <右邊的文字> [左邊的文字]
   magick -background white "${parts[@]}" "$1.ppm" g12.png "r-$1.png" g44.png -gravity center +append "item-$1.png"
 }
 title() { magick -background white -font $bold -pointsize 28 -fill '#222' label:"$1" -gravity west -extent 180x70 "$2"; }
+item cell 一格：投放區中心放在格子中心時的判斷結果
 item ok 可投
 item bad 不可投
 item invalid 深度量不到
@@ -81,7 +82,7 @@ legend_strip() {
 }
 # 單獨的圖例列全部
 printf '%s\n' 'scene scene_seen' 'scene scene_unseen' 'scene scene_rim' 'depth no_depth' 'depth depth' 'depth point' \
-  'map ok' 'map bad' 'map invalid' 'map unseen' 'map depth' 'map point' 'map zone' > all.items
+  'map cell' 'map ok' 'map bad' 'map invalid' 'map unseen' 'map depth' 'map point' 'map zone' > all.items
 legend_strip ../legend.png all.items
 
 # 合併版：拍攝示意、深度圖、判斷地圖由左到右，左邊上面是場景說明，下面是圖例；一張圖自己就看得懂

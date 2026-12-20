@@ -1,0 +1,66 @@
+// 展示用（docs/demo/gazebo）：跟 config/dev_board.json 只差 camera。
+// 開發板設定。參數說明見 dev_board_spec.md §11。
+// 「暫定」的數字等各組回答後再改（discussion.md）。§11 要做實驗的參數 2026-12-14 決定不做實驗，用現在的值。
+{
+  "network": {
+    "depth_host": "127.0.0.1",   // 暫定，A5
+    "depth_port": 15000,         // 暫定，A5
+    "mavlink_port": 14541,       // 14540 是 server 在用（§4）；PX4 另開的 onboard instance 的 -o 要設成這個
+    "server_host": "127.0.0.1",  // 暫定，S1
+    "server_port": 15001,        // 暫定，S1：開發板 → server
+    "command_port": 15002,       // 暫定，S1：server → 開發板
+    "board_host": "127.0.0.1"    // 開發板的 IP：回放程式送 MAVLink、假 server 送請求的目的地（開發板程式自己不用）
+  },
+  "camera": {
+    // Gazebo 組的 x500_rescue（rescue-drone-sim）：hfov 60°、深度 320×240 降採樣成 160×120、clip 0.2～30 m。
+    // fx = 80 / tan(30°)。far 留 20 m（§11）：比推薦的最遠 8 m 寬就夠
+    "depth": { "width": 160, "height": 120, "fx": 138.5641, "fy": 138.5641, "cx": 80.0, "cy": 60.0 },
+    "rgb": { "width": 640, "height": 480, "fx": 554.2563, "fy": 554.2563, "cx": 320.0, "cy": 240.0 },
+    "near_m": 0.2,
+    "far_m": 20.0,
+    "t_cam": [0.0, 0.0, 0.0]     // 展示工具把相機的位置當成機身位置（相機實際在機身下 0.15 m），見 README
+  },
+  "grid": {
+    "cell_size_m": 0.25
+  },
+  "zone": {
+    "width_m": 1.0,              // 暫定，A1；啟動時進位到 2s 的倍數
+    "landing_offset_m": 0.5,     // 落地偏移，§14 的基準；啟動時進位到 s 的倍數再多一格，就是外圈寬 r
+    "box_short_side_m": 0.4      // 暫定，A1
+  },
+  "evaluate": {
+    "hole_depth_m": 0.4,
+    "max_slope_deg": 10.0,
+    "max_roughness_m": 0.1,      // §12 小模擬用的值
+    "depth_noise_m": 0.0,        // σz：不扣雜訊（§11）
+    "max_zone_invalid_ratio": 0.1,
+    "max_cell_invalid_ratio": 0.5,
+    "min_points_per_cell": 3,
+    "low_percentile": 0.2,
+    "refit_rounds": 2
+  },
+  "limits": {
+    "min_distance_m": 0.3,
+    "max_tilt_deg": 5.0          // 待調
+  },
+  "suggest": {
+    "neighbor_rings": 1,
+    "max_distance_m": 8.0,
+    "exclude_radius_m": 2.0,     // 暫定
+    "exclude_expire_ms": 300000  // 暫定
+  },
+  "drop_check": {
+    "drop_max_height_m": 5.0,
+    "max_speed_mps": 0.3,
+    "frames": 10,
+    "min_pass": 8,
+    "max_wait_ms": 1500
+  },
+  "timing": {
+    "data_max_age_ms": 500,
+    "px4_buffer_ms": 1000,
+    "interpolation_max_ms": 100,
+    "tcp_recv_timeout_ms": 3000,
+    "tcp_connect_timeout_ms": 1000
+  }
+}

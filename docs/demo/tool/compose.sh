@@ -23,7 +23,8 @@ for f in depth/*.ppm; do
   label "$f" "${f%.ppm}.png" +60+50 機頭
 done
 for f in scene/*.ppm; do
-  label "$f" "${f%.ppm}.png" "$(cat "${f%.ppm}.label")" 機頭
+  # Gazebo 的截圖（docs/demo/gazebo）沒有 .label，不加字
+  if [ -f "${f%.ppm}.label" ]; then label "$f" "${f%.ppm}.png" "$(cat "${f%.ppm}.label")" 機頭; else magick "$f" "${f%.ppm}.png"; fi
 done
 
 # 圖例：每一項是色塊＋文字，分三欄，各在拍攝示意、深度圖、判斷地圖的正下方
@@ -53,7 +54,7 @@ item point 推薦點
 item zone 推薦點的判斷範圍（內：投放區，外：加外圈）
 title 判斷地圖 t-map.png
 title 深度圖 t-depth.png
-title 拍攝示意 t-scene.png
+title "${SCENE_TITLE:-拍攝示意}" t-scene.png  # Gazebo 的展示圖（docs/demo/gazebo）左欄是截圖
 # 一張圖一欄，排在那張圖的正下方：寬度跟圖一樣（960）、欄跟欄之間 24 px，跟合併版的圖一樣排。
 # 遠近、推薦點深度圖和地圖都有，兩欄各列一次，每張圖自己的圖例就是完整的（判斷範圍只有地圖有）
 column() {  # column <輸出> <標題圖> <項目>…
@@ -90,7 +91,7 @@ cd ..
 mkdir -p combined
 declare -A scene=([1-flat]="平地，離地 7.5 m" [2-pit]="正下方 2×2.5 m、深 0.6 m 的坑" [3-rocks]="散落 6 顆 0.5 m 高的石頭"
   [4-building]="4 m 高的建築在左邊，離地 9 m" [5-slope-15deg]="15° 斜坡（上限 10°）" [6-invalid-pixels]="中央一塊深度像素無效（0）"
-  [7-pit-noise-yaw]="同一個坑＋2 cm 雜訊、機頭轉 30°、俯仰 3°")
+  [7-pit-noise-yaw]="同一個坑＋2 cm 雜訊、機頭轉 30°、俯仰 3°" [gazebo-grid]="Gazebo 九宮格場景，相機離地 7.5 m")
 legend_h=$(magick identify -format %h legend.png)
 for f in map/*.png; do
   n=$(basename "$f")

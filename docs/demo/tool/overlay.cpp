@@ -17,11 +17,13 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "core/config.h"
 #include "core/decision_core.h"
+#include "downsample/downsample.h"
 #include "synthetic/synthetic_depth.h"
 
 using namespace dev_board;
@@ -168,6 +170,8 @@ struct Demo {
     Scene scene;
     Pose pose;
     synthetic::Options options;
+    // 有值時用這張深度（Gazebo 拍的，已經降採樣），不用合成深度；scene 是空的，不畫拍攝示意圖
+    std::vector<std::uint16_t> depth = {};
 };
 
 struct Run {
@@ -178,7 +182,9 @@ struct Run {
 };
 
 Run run(const Config& config, const Demo& demo) {
-    Run r{&demo, synthetic::synthesize_depth(demo.scene, config.camera, demo.pose, demo.options), {}, {}};
+    Run r{&demo,
+          demo.depth.empty() ? synthetic::synthesize_depth(demo.scene, config.camera, demo.pose, demo.options) : demo.depth,
+          {}, {}};
     DecisionCore core(config);
     for (const std::uint32_t t : {450u, 550u}) {
         core.on_attitude({t, demo.pose.roll, demo.pose.pitch, demo.pose.yaw}, at(0));
@@ -749,7 +755,7 @@ Image render_scene(const Config& config, const Run& r, std::array<int, 2>& nose_
 // 拍攝示意的三項、遠近的灰階每個場景都有
 void save_legend_items(const Config& config, const Run& r, const std::string& path) {
     std::ofstream out(path);
-    out << "scene scene_seen\nscene scene_unseen\nscene scene_rim\n";
+    if (r.demo->depth.empty()) out << "scene scene_seen\nscene scene_unseen\nscene scene_rim\n";
     if (std::any_of(r.depth.begin(), r.depth.end(), [](std::uint16_t d) { return d == 0; })) out << "depth no_depth\n";
     out << "depth depth\n";
     if (r.suggestion.point) out << "depth point\n";
@@ -1010,9 +1016,36 @@ std::vector<Demo> demos() {
 
 }  // namespace
 
+// Gazebo 拍的深度（capture.py 存的 float32 公尺、逐列）照 §2 降採樣成設定檔的大小
+std::vector<std::uint16_t> load_gazebo_depth(const Config& config, const std::string& path, ImageSize from) {
+    std::vector<float> raw(static_cast<std::size_t>(from.width * from.height));
+    std::ifstream in(path, std::ios::binary);
+    in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size() * sizeof(float)));
+    if (!in) throw std::runtime_error(path + " 的大小不是 " + std::to_string(from.width) + "×" + std::to_string(from.height));
+    return downsample_depth(raw.data(), from, {config.camera.depth.width, config.camera.depth.height}, config.camera.near_m,
+                            config.camera.far_m);
+}
+
+// --gazebo：一張 Gazebo 深度幀，無人機水平懸停。只畫判斷地圖、深度圖和搜尋動畫，拍攝示意圖換成 Gazebo 的截圖
+int gazebo_main(const Config& config, const std::string& out, char** a) {
+    Demo demo{a[0], {}, hover(std::stod(a[4])), {}};
+    demo.pose.yaw = std::stod(a[5]) * kDegree;
+    demo.depth = load_gazebo_depth(config, a[1], {std::stoi(a[2]), std::stoi(a[3])});
+    const Run r = run(config, demo);
+    render_map(config, r).save(out + "/map/" + demo.name + ".ppm");
+    render_depth(config, r).save(out + "/depth/" + demo.name + ".ppm");
+    save_legend_items(config, r, out + "/legend/" + demo.name + ".items");
+    save_legend(out + "/legend");
+    print_result(r);
+    return r.suggestion.point && !save_animation(config, r, out + "/anim") ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 10 && std::string(argv[3]) == "--gazebo") return gazebo_main(load_config(argv[1]), argv[2], argv + 4);
     if (argc != 3) {
-        std::fprintf(stderr, "usage: overlay <config> <out_dir>（out_dir 底下要先有 map/ depth/ scene/ legend/）\n");
+        std::fprintf(stderr,
+                     "usage: overlay <config> <out_dir>（out_dir 底下要先有 map/ depth/ scene/ legend/）\n"
+                     "       overlay <config> <out_dir> --gazebo <名稱> <depth.f32> <寬> <高> <相機離地 m> <yaw°>\n");
         return 2;
     }
     const Config config = load_config(argv[1]);

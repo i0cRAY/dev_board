@@ -108,11 +108,14 @@
 - **開發板另外收一個 onboard instance（提案，待 PX4 組確認，2026-12-07）**：PX4 啟動後在 pxh 多下一行，`-t` 是 H1V1 的 IP，`-o` 是開發板收的 port：
 
   ```
-  mavlink start -u 14581 -o 14540 -t 192.168.0.3 -m onboard -r 4000000
+  mavlink start -u 14581 -o 14541 -t 192.168.0.3 -m onboard -r 4000000
   ```
 
   - server 完全不用改；server 掛掉不影響開發板；開發板只收不送，不會干擾 server 的 offboard 控制
-  - 開發板程式在 PC 上跑時，`-t 127.0.0.1`、`-o` 換一個不是 14540 的 port（例：14541），設定檔跟著改
+  - `-o` 一律用 14541，跟設定檔的 `mavlink_port` 一樣（2026-12-21 統一，原本寫 14540）。server 在 PC 上或搬到 H1V1 上都成立：server 若跟開發板在同一台機器，兩支程式不能綁同一個 UDP port，server 用 14540、開發板用 14541 才不會搶（見 `docs/proposal-conflicts.md` 第 1 點）
+    - server 搬到 H1V1 時，PX4 給 server 的那個 instance 也要把 `-t` 從 localhost 改成 H1V1 的 IP，這是 server／PX4 組要改的
+    - `-u 14581` 是 PX4 那端綁的 port，只跑一台無人機時沒人用；Gazebo 同時跑第二台時 PX4 會給第二台用，要換一個
+  - 開發板程式在 PC 上跑時，`-t 127.0.0.1`，`-o` 一樣是 14541
   - 備案：mavlink-router 把 PX4 的封包複製給 server 和開發板。server 要改聽別的 port（它用環境變數 `XR_DRONE_MAVSDK_URL` 設，不用改程式），devcontainer 要多裝 mavlink-router，router 掛掉兩邊一起斷
   - PX4 在 server 組的 devcontainer 裡時，往 H1V1 送 UDP 會經過 NAT，那台 PC 要接在 H1V1 的網路上（B 題）
   - 14550（地面站）不能用：normal 模式的 `LOCAL_POSITION_NED` 只有 1 Hz
@@ -717,7 +720,7 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
   - Godot 沒有內建 H.264/RTP 播放，要用 GDExtension（GStreamer/FFmpeg），或由 C++ server 解碼後再轉給 Godot；疊圖用重新投影（§8.5），RGB 串流的延遲要量
 - **PX4**（跨組只確定投放由 PX4 控制，開發板只給建議）
   - 開發板直接收 PX4 的 MAVLink，不經過 server 轉送，可不可以（§4）
-  - 14540 給 server 用，開發板另外收一個送到 H1V1 的 onboard instance（`mavlink start -u 14581 -o 14540 -t 192.168.0.3 -m onboard`），每次啟動 SITL 都要下；備案是 mavlink-router（§4）
+  - 14540 給 server 用，開發板另外收一個送到 H1V1 的 onboard instance（`mavlink start -u 14581 -o 14541 -t 192.168.0.3 -m onboard`），每次啟動 SITL 都要下；備案是 mavlink-router（§4）
   - 投放高度設定在哪裡，下限見 §11（r = 0.75 m 時建議 ≥ 2.5 m）
   - `time_boot_ms` 跟 sim time 同零點：原始碼已查證，實跑時再驗（§5 第 2 步）
 - **Gazebo**

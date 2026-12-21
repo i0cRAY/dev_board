@@ -17,6 +17,7 @@
 ## 2. 硬體與運算限制
 
 - 開發板：H1V1（Novatek NT98690，4 核 Arm Cortex-A73，只用 CPU）
+- C++ server 也跑在 H1V1 上（2026-12-21 確定，全組提案 SPEC.md）：開發板程式跟 server（含 MAVSDK）共用 CPU 和 384 MB 記憶體，§8.7 的效能要兩支一起開著量
 - 深度相機：Gazebo 模擬，參數參考 RealSense D435/D455 設定（見「跨組待確認」）
 - 演算法要輕量：
   - 深度圖先降採樣（640×480 → 160×120）
@@ -111,9 +112,9 @@
   mavlink start -u 14581 -o 14541 -t 192.168.0.3 -m onboard -r 4000000
   ```
 
-  - server 完全不用改；server 掛掉不影響開發板；開發板只收不送，不會干擾 server 的 offboard 控制
-  - `-o` 一律用 14541，跟設定檔的 `mavlink_port` 一樣（2026-12-21 統一，原本寫 14540）。server 在 PC 上或搬到 H1V1 上都成立：server 若跟開發板在同一台機器，兩支程式不能綁同一個 UDP port，server 用 14540、開發板用 14541 才不會搶（見 `docs/proposal-conflicts.md` 第 1 點）
-    - server 搬到 H1V1 時，PX4 給 server 的那個 instance 也要把 `-t` 從 localhost 改成 H1V1 的 IP，這是 server／PX4 組要改的
+  - server 的程式不用改；server 掛掉不影響開發板；開發板只收不送，不會干擾 server 的 offboard 控制
+  - `-o` 一律用 14541，跟設定檔的 `mavlink_port` 一樣（2026-12-21 統一，原本寫 14540）。server 跑在 H1V1 上（2026-12-21 確定，§2），跟開發板在同一台機器，兩支程式不能綁同一個 UDP port：server 用 14540、開發板用 14541（見 `docs/proposal-conflicts.md` 第 1 點）
+    - PX4 給 server 的那個 instance 也要把 `-t` 從 localhost 改成 H1V1 的 IP，這是 server／PX4 組要改的
     - `-u 14581` 是 PX4 那端綁的 port，只跑一台無人機時沒人用；Gazebo 同時跑第二台時 PX4 會給第二台用，要換一個
   - 開發板程式在 PC 上跑時，`-t 127.0.0.1`，`-o` 一樣是 14541
   - 備案：mavlink-router 把 PX4 的封包複製給 server 和開發板。server 要改聽別的 port（它用環境變數 `XR_DRONE_MAVSDK_URL` 設，不用改程式），devcontainer 要多裝 mavlink-router，router 掛掉兩邊一起斷
@@ -451,6 +452,7 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
 > §9 其他內容（欄位、重送規則、逾時、失效行為）都是開發板的提案，**還沒跟 server／XR 討論**（§13）。
 
 - 每個 UDP datagram 放一則訊息，大小 < 1200 bytes，避免 IP 分片
+- server 跟開發板都在 H1V1 上（2026-12-21，§2）：開發板送到 `127.0.0.1`，兩邊的 UDP 只走本機 loopback，不經過網路線
 - 共同外層欄位：
 
 
@@ -708,7 +710,8 @@ Z 中間有一個高 h 的台階（小於 D，沒被當成坑）時，擬合出�
     - `reason`、`state`、`ack_type` 這些欄位的數字代碼由 server 組定，還是開發板照 spec 的順序（§7、§8.6、§9.2）排？
   - port 數字、ack 與重送規則、heartbeat 逾時的處理
     - server 現在的 UDP socket（4444，給 Godot）只服務一個 client：最後送封包來的人會變成 client（2026-12-07 查 server repo）。開發板要用 server 上**另一個 port**、另一個 socket，不然 Godot 會收不到遙測
-    - server 跑在 devcontainer 裡時，開發板用的 port 也要對外開（現在只開 `4444/udp`）
+    - server 跟開發板都在 H1V1 上（2026-12-21），開發板用的 port 只走 loopback，不用對外開；Godot 改連 H1V1 的 IP（`192.168.0.3`）
+    - MAVSDK 要能用課程工具鏈（GCC 10.4、glibc 2.35）交叉編譯，放得進 rootfs
   - 整份訊息格式（§9.2）：外層欄位、每種訊息的 `payload`、`reason` 的值、哪些欄位可能是 `null`
   - 行為（§9.1）：`seq` 和 `session_id` 的用法、重送次數、等結果逾時、`request_id` 遞增、結果帶 `request_session_id`
   - `drop_check` 約 1.5 s 內回覆；連按兩次時只回最新的 `request_id`

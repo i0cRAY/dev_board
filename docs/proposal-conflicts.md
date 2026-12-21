@@ -5,7 +5,8 @@
 > - 對照的對象：組員黃書昱的提案「Project Proposal: SITL Drone Simulation」（SPEC.md），以及開發板的 [dev_board_spec.md](../dev_board_spec.md)（`§`）、[roadmap.md](../roadmap.md)、`config/dev_board.json`。
 > - 開發板在提案裡只負責 CV 部分（投放區判斷）。NPU 地圖搜尋導航不是開發板的工作。
 > - 演算法本身（§5～§8）跟提案沒有衝突：提案只寫了「要做 CV 輔助投放」，細節還列在它的 Unresolved questions。衝突集中在「東西跑在哪裡、資料怎麼傳」。
-> - 下面照影響大小排。每點最後的「要問」是準備問提案作者的題目。
+> - 下面照影響大小排，也是建議的處理順序：先問第 1 點（它決定 `server_host`、MAVLink port，以及 M5 量效能時要不要把 server 一起開著），再跟提案作者確認第 2、3 點，第 4 點跟 server 組一起問（S6、§13），第 5 點自己改用詞。
+> - 每點最後的「待辦」完成一項勾一項，括號寫日期和結論。問題的回答也記在括號裡，會改到 spec 的要同步改。
 
 ## 會影響程式或設定的衝突
 
@@ -29,10 +30,12 @@
   - **資源要共用**：H1V1 的 Linux 只有 384 MB、4 核 A73。§8.7「推薦 ≤ 1 秒」和「`height` ≥ 10 Hz」原本假設整塊板子給開發板程式用，現在要跟 MAVSDK、server、NPU 導航搶 CPU 和記憶體。M5 量效能時要把它們一起開著量才準。
   - **工具鏈**：MAVSDK 要能用課程工具鏈（GCC 10.4、glibc 2.35）交叉編譯，rootfs（ramdisk）也要放得下。這是 server 組的事，但做不到的話提案的架構就不成立。
   - **網路位址**：開發板 ↔ server 變成同一台機器，`server_host` 改成 `127.0.0.1`。Godot 改連 H1V1 的 IP（192.168.0.3），課程韌體的網段限制（筆電只有 Wi-Fi，跟 192.168.0.0/24 衝突）也會影響到 Godot 那台電腦。
-- **要問**：
-  - server 這學期確定要上 H1V1 嗎？還是先在 PC 上跑，上板列為目標？
-  - 上板的話，PX4 給 server 的 instance 誰負責改成送到 H1V1？開發板這邊用 14541，server 照舊用 14540，可以嗎？
-  - MAVSDK 有沒有試過用課程工具鏈交叉編譯？
+- **待辦**：
+  - [x] spec §4、§13、discussion P4 的 PX4 指令改成 `-o 14541`（2026-12-21）
+  - [ ] 問：server 這學期確定要上 H1V1 嗎？還是先在 PC 上跑，上板列為目標？
+  - [ ] 問：上板的話，PX4 給 server 的 instance 誰負責改成送到 H1V1？開發板這邊用 14541，server 照舊用 14540，可以嗎？
+  - [ ] 問：MAVSDK 有沒有試過用課程工具鏈交叉編譯？
+  - [ ] server 確定上板的話：spec §9.1 寫明 server 跟開發板同一台、`server_host` 用 `127.0.0.1`；roadmap M5 量效能改成跟 server 一起開著量
 
 ### 2. CV 的資料來源和運算方式
 
@@ -48,22 +51,25 @@
 - **會出的問題**：
   - 提案讀起來像要跑模型、用板上的 CV 硬體。照現在的寫法，驗收時可能會被問「CV module 用在哪」。
   - 架構圖少了橋接程式這一段（Gazebo 深度 topic → 橋接程式 → TCP → 開發板）。
-- **要問**：
-  - 提案的 CV 部分能不能改成「深度相機＋幾何規則，跑在 CPU」？還是一定要用到模型或 CV 硬體？
-  - 架構圖能不能補上橋接程式？
+- **待辦**：
+  - [ ] 問：提案的 CV 部分能不能改成「深度相機＋幾何規則，跑在 CPU」？還是一定要用到模型或 CV 硬體？
+  - [ ] 問：架構圖能不能補上橋接程式？
 
 ### 3. 推薦結果的送法
 
 - **提案**：CV 持續送「real-time alignment guidance」給 operator。
 - **開發板現況**：推薦和確認只有按鈕觸發才算（`suggest_request` §8.1、`check_request` §7）。持續推送的只有 `height`（≥ 10 Hz）和 `heartbeat`（1 Hz）。
-- **要問**：「real-time」是要一直推送推薦點，還是按了才算就可以？
+- **待辦**：
+  - [ ] 問：「real-time」是要一直推送推薦點，還是按了才算就可以？
 
 ### 4. 訊息格式只有 float
 
 - **提案**：類別圖的 `Message::data()` 只回傳 `float*`，例子只有 `PositionVelocity`、`Attitude`、`VelocityBody`，投放相關的訊息還沒定（寫「extensible for ... CV guidance」）。
 - **開發板現況**：要用 u32、u64 傳 `session_id`、`request_id`、`seq`、毫秒時間戳，也要有 null 的表示法。spec §13 已經列成待問題，提案沒有回答。
 - 提案自己也承認 ID 寫死容易對不上（Drawbacks），還在 Unresolved questions 問要不要加版本欄位。可以一起提。
-- **要問**：§13「訊息編碼」那五題（編號分段、混用整數型別、null、固定長度、原因代碼由誰定）。
+- **待辦**：
+  - [ ] 跟 server 組問 §13「訊息編碼」那五題（編號分段、混用整數型別、null、固定長度、原因代碼由誰定）
+  - [ ] 順便提：要不要加版本欄位（提案 Unresolved questions 的 Message Protocol Evolution）
 
 ## 用詞不一致，不影響程式
 
@@ -72,12 +78,16 @@
 - **提案**：「H1V1 跑程式、接 PC 上的 SITL」仍然叫 SITL；HILS 指的是換成實體飛控，列在 Future possibilities。
 - **開發板現況**：spec §1 和 roadmap 把同一件事叫 HIL。
 - **建議**：對外報告和 spec 改成提案的說法，不然聽起來像這學期就要做 HILS。
+- **待辦**：
+  - [ ] spec §1、roadmap 的「HIL」改成提案的說法（H1V1 接 SITL）
 
 ### 6. Gazebo 環境有兩套
 
 - **提案**：Docker image `px4io/px4-sitl-gazebo`。
 - **Gazebo 組的 repo**（rescue-drone-sim）：原生編譯的 PX4 main＋Gazebo Jetty，模型 `x500_rescue`（深度相機 hfov 60°）。
 - **影響**：M6 要驗 G1、P1、G7（z-depth、時間零點、雜訊），結果跟版本有關。這是 server 組和 Gazebo 組之間要先統一的事，開發板只需要知道最後用哪一套。
+- **待辦**：
+  - [ ] 確認 M6 用哪一套環境（server 組和 Gazebo 組統一後告訴開發板）
 
 ## 一致、不用改的
 
@@ -86,10 +96,3 @@
 - Godot 播影片要另外接 GStreamer（GDExtension）：跟 §13 一致
 - 投放由夾爪執行、operator 觸發，開發板只給建議：跟現有約定一致
 - NPU 地圖搜尋導航不是開發板的工作。它要整張地圖，開發板只做局部判斷（§1），兩者不衝突
-
-## 建議的順序
-
-1. 先問第 1 點（server 放哪裡）：它決定 `server_host`、MAVLink port，以及 M5 量效能時要不要把 server 一起開著
-2. 第 2、3 點跟提案作者確認 CV 那段的寫法
-3. 第 4 點跟 server 組一起問（就是 S6、§13）
-4. 第 5 點自己改 spec 的用詞即可

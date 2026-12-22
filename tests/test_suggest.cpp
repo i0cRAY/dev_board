@@ -100,14 +100,14 @@ TEST_CASE("suggest: tilted more than the limit is tilted, and agl still has a va
 
 TEST_CASE("suggest: too low to fit Z and the ring in view is too_low") {
     const Config config = load_config(kConfigPath);
-    // vfov 約 70.8°：2·h·tan(vfov/2) < Zw + 2r = 2.5 m 時 h < 1.756 m
-    SUBCASE("1.7 m is too_low") {
-        const DropSuggestion result = suggest(config, {}, hover(1.7)).suggestion;
+    // vfov 約 46.8°：2·h·tan(vfov/2) < Zw + 2r = 2.5 m 時 h < 2.5 / (2·tan 23.41°) ≈ 2.887 m
+    SUBCASE("2.8 m is too_low") {
+        const DropSuggestion result = suggest(config, {}, hover(2.8)).suggestion;
         CHECK(name(result.reason) == "too_low");
         check_not_found(result);
         CHECK(result.counts == kNoCounts);
     }
-    SUBCASE("2.5 m finds a point") { CHECK(suggest(config, {}, hover(2.5)).suggestion.ok); }
+    SUBCASE("3.0 m finds a point") { CHECK(suggest(config, {}, hover(3.0)).suggestion.ok); }
 }
 
 TEST_CASE("suggest: ground farther than the maximum distance") {
@@ -185,7 +185,9 @@ TEST_CASE("suggest: flat ground 7.5 m below blocks 5% or fewer of the fully seen
                 }
             }
             MESSAGE("roll " << roll_deg << ", noise " << noise << ": blocked " << blocked << " of " << seen);
-            CHECK(seen > 1000);
+            // 只確認樣本夠多。水平時看得到前後 ±7.5·tan 23.41° = ±3.25 m、左右 ±7.5·tan 30° = ±4.33 m，
+            // 外圈外一格（中心起 1.5 m）整個在畫面裡的位置有 13 × 23 = 299 個
+            CHECK(seen > 250);
             CHECK(blocked * 20 <= seen);
         }
     }
@@ -332,7 +334,9 @@ TEST_CASE("suggest: the searched places are where Z and the ring are fully in vi
     const DropSuggestion result = suggest(config, {}, pose).suggestion;
     const std::set<std::pair<int, int>> found = places_of(result);
     const ExpectedPlaces expected = expected_places(config, pose, margin);
-    CHECK(expected.searched.size() > 1000);
+    // 只確認樣本夠多。水平時看得到前後 ±7.4·tan 23.41° = ±3.20 m、左右 ±7.4·tan 30° = ±4.27 m，
+    // Z＋外圈（中心起 1.25 m）整個在畫面裡的位置有 15 × 25 = 375 個
+    CHECK(expected.searched.size() > 300);
     CHECK_FALSE(expected.outer_unseen.empty());
     for (const PlaceCheck& p : result.places) {
         CAPTURE(p.forward_cells);
@@ -378,11 +382,12 @@ Scene pit_below(double north, double east) {
     return scene;
 }
 
-// 機身在 (north, east) 上空，十字形的坑（寬 2 m、深 1 m，沿南北和東西）：推薦點在斜對角，forward、right 都不是 0
+// 機身在 (north, east) 上空，十字形的坑（寬 0.5 m、深 1 m，沿南北和東西）：推薦點在斜對角，forward、right 都不是 0。
+// 7.5 m 高時前後只看得到 ±3.25 m，Z＋外圈的中心最遠在前後 2.0 m，坑要窄才放得下（中心離坑 ≥ 1.25 m）
 Scene cross_below(double north, double east) {
     Scene scene;
-    scene.pits.push_back({{north - 1.0, north + 1.0, east - 30.0, east + 30.0}, 1.0});
-    scene.pits.push_back({{north - 30.0, north + 30.0, east - 1.0, east + 1.0}, 1.0});
+    scene.pits.push_back({{north - 0.25, north + 0.25, east - 30.0, east + 30.0}, 1.0});
+    scene.pits.push_back({{north - 30.0, north + 30.0, east - 0.25, east + 0.25}, 1.0});
     return scene;
 }
 
@@ -772,7 +777,8 @@ TEST_CASE("suggest: sloped ground 9 degrees blocks 5% or fewer of the fully seen
         }
     }
     MESSAGE("blocked " << blocked << " of " << seen);
-    CHECK(seen > 1000);
+    // 只確認樣本夠多。平地 6.5 m 時外圈外一格整個在畫面裡的位置有 11 × 19 = 209 個（算法同 7.5 m 平地），斜面差不多
+    CHECK(seen > 150);
     CHECK(blocked * 20 <= seen);
 }
 

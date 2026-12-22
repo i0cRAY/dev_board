@@ -60,41 +60,41 @@ TEST_CASE("height: agl is empty when the ground is beyond the camera's range") {
     CHECK_FALSE(agl_of(config, {}, hover(25.0)).has_value());
 }
 
-// 3 m 高時一個像素約 3.6 cm。u < 80 是 y < 0 的半邊 Z；u 80～86、v 53～59 剛好蓋住
-// x、y 都在 0～0.25 m 的那一格（像素中心離格線至少 1.7 cm）。無效像素不能當成深度 0
+// 4.9 m 高時一個像素是 4.9 / 138.5641 ≈ 3.54 cm。u < 80 是 y < 0 的半邊 Z；u 80～86、v 53～59 剛好蓋住
+// x、y 都在 0～0.25 m 的那一格（像素中心離格線至少 1.5 cm）。無效像素不能當成深度 0
 // 的點：那些點會落在原點，也就是這一格
 TEST_CASE("height: agl needs at least half of Z's cells to have a valid point") {
     const Config config = load_config(kConfigPath);
     synthetic::Options options;
     options.invalid = {{0, 0, 80, 120}};
-    const std::optional<double> half = agl_of(config, {}, hover(3.0), options);
+    const std::optional<double> half = agl_of(config, {}, hover(4.9), options);
     REQUIRE(half.has_value());
-    CHECK(std::abs(*half - 3.0) < 0.005);
+    CHECK(std::abs(*half - 4.9) < 0.005);
 
     options.invalid.push_back({80, 53, 7, 7});
-    CHECK_FALSE(agl_of(config, {}, hover(3.0), options).has_value());
+    CHECK_FALSE(agl_of(config, {}, hover(4.9), options).has_value());
 }
 
-// 前半個 Z 在 1 m 高的台上：8 格 h = −2、8 格 h = −3
+// 前半個 Z 在 1 m 高的台上，離地 4.9 m（像素見上面）：8 格 h = −3.9、8 格 h = −4.9
 TEST_CASE("height: an even number of cells takes the mean of the middle two") {
     const Config config = load_config(kConfigPath);
     Scene scene;
     scene.blocks = {{{0.0, 10.0, -10.0, 10.0}, 1.0}};
-    const std::optional<double> agl = agl_of(config, scene, hover(3.0));
+    const std::optional<double> agl = agl_of(config, scene, hover(4.9));
     REQUIRE(agl.has_value());
-    CHECK(std::abs(*agl - 2.5) < 0.005);
+    CHECK(std::abs(*agl - 4.4) < 0.005);
 }
 
-// 同一個台，地面那邊少一格（u 80～86、v 60～66 是 x −0.25～0、y 0～0.25 m）：8 格 −2、7 格 −3
+// 同一個台，地面那邊少一格（u 80～86、v 60～66 是 x −0.25～0、y 0～0.25 m）：8 格 −3.9、7 格 −4.9
 TEST_CASE("height: an odd number of cells takes the middle one") {
     const Config config = load_config(kConfigPath);
     Scene scene;
     scene.blocks = {{{0.0, 10.0, -10.0, 10.0}, 1.0}};
     synthetic::Options options;
     options.invalid = {{80, 60, 7, 7}};
-    const std::optional<double> agl = agl_of(config, scene, hover(3.0), options);
+    const std::optional<double> agl = agl_of(config, scene, hover(4.9), options);
     REQUIRE(agl.has_value());
-    CHECK(std::abs(*agl - 2.0) < 0.005);
+    CHECK(std::abs(*agl - 3.9) < 0.005);
 }
 
 // Z 在兩個 1 m 高的台中間 1.2 m 寬的地面上。7.5 m 高傾斜 5° 時，點的水平位置要是沒有補償，

@@ -11,10 +11,10 @@
     "board_host": "127.0.0.1"    // 開發板的 IP：回放程式送 MAVLink、假 server 送請求的目的地（開發板程式自己不用）
   },
   "camera": {
-    // 暫定，G4：hfov 87°、640×480。depth 是 rgb 乘 1/4
-    "depth": { "width": 160, "height": 120, "fx": 84.3024, "fy": 84.3024, "cx": 80.0, "cy": 60.0 },
-    "rgb": { "width": 640, "height": 480, "fx": 337.2096, "fy": 337.2096, "cx": 320.0, "cy": 240.0 },
-    "near_m": 0.1,
+    // G4：hfov 60°、640×480（Gazebo 組的 x500_rescue，2026-12-20 確認）。depth 是 rgb 乘 1/4
+    "depth": { "width": 160, "height": 120, "fx": 138.5641, "fy": 138.5641, "cx": 80.0, "cy": 60.0 },
+    "rgb": { "width": 640, "height": 480, "fx": 554.2563, "fy": 554.2563, "cx": 320.0, "cy": 240.0 },
+    "near_m": 0.2,
     "far_m": 20.0,
     "t_cam": [0.0, 0.0, 0.0]     // 機身 FRD，暫定，G2b。Gazebo 是 FLU，y、z 要變號
   },

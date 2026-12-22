@@ -68,7 +68,7 @@ TEST_CASE("shipped config matches spec section 11") {
     CHECK(c.timing.interpolation_max_ms == 100);
     CHECK(c.timing.tcp_recv_timeout_ms == 3000);
     CHECK(c.timing.tcp_connect_timeout_ms == 1000);
-    CHECK(c.camera.near_m == 0.1);
+    CHECK(c.camera.near_m == 0.2);
     CHECK(c.camera.far_m == 20.0);
     CHECK(c.camera.t_cam == std::array<double, 3>{0, 0, 0});
     // 14540 是 server 在用（§4），開發板在 PC 上收 14541
@@ -241,13 +241,13 @@ TEST_CASE("contradicting fields are rejected") {
         CHECK(mentions(error_of(j), "drop_check.min_pass"));
     }
     SUBCASE("zone and ring not visible from the drop limit") {
-        j["zone"]["landing_offset_m"] = 3.0;  // (0.5 + 3.25) / tan(vfov / 2) = 5.27 m > 5 m
+        j["zone"]["landing_offset_m"] = 1.5;  // (0.5 + 1.75) / tan(vfov / 2) = 2.25 / 0.4330 = 5.20 m > 5 m
         CHECK(mentions(error_of(j), "zone.landing_offset_m"));
     }
     SUBCASE("zone and ring not visible vertically") {
         j["camera"]["rgb"]["fy"] = 674.4192;  // vfov 約 39°，5 m 高只看得到 ±1.78 m
         j["camera"]["depth"]["fy"] = 168.6048;
-        j["zone"]["landing_offset_m"] = 1.5;  // 0.5 + 1.75 = 2.25 m
+        j["zone"]["landing_offset_m"] = 1.25;  // 0.5 + 1.5 = 2.0 m：60° 時 ±2.17 m 放得下，這裡放不下
         CHECK(mentions(error_of(j), "zone.landing_offset_m"));
     }
     SUBCASE("zone and ring not visible horizontally") {
@@ -317,13 +317,17 @@ TEST_CASE("contradicting fields are rejected") {
 
 TEST_CASE("the widest ring still visible from the drop limit is accepted") {
     json j = valid();
-    j["zone"]["landing_offset_m"] = 2.75;  // (0.5 + 3.0) / tan(vfov / 2) = 4.92 m < 5 m
+    j["zone"]["landing_offset_m"] = 1.25;  // (0.5 + 1.5) / tan(vfov / 2) = 2.0 / 0.4330 = 4.62 m < 5 m
     CHECK(error_of(j) == "");
 }
 
 TEST_CASE("the horizontal view is as wide as the image, not as tall") {
     json j = valid();
-    j["camera"]["rgb"]["fx"] = 505.8144;  // 5 m 高看得到左右 ±3.16 m
+    // 寬比高大才測得出來：上下 ±5·240/337.2 = ±3.56 m，左右 ±5·320/505.8 = ±3.16 m。
+    // 誤用 height / fx 會只剩 ±5·240/505.8 = ±2.37 m
+    j["camera"]["rgb"]["fy"] = 337.2096;
+    j["camera"]["depth"]["fy"] = 84.3024;
+    j["camera"]["rgb"]["fx"] = 505.8144;
     j["camera"]["depth"]["fx"] = 126.4536;
     j["zone"]["landing_offset_m"] = 2.0;  // 0.5 + 2.25 = 2.75 m
     CHECK(error_of(j) == "");
@@ -331,14 +335,14 @@ TEST_CASE("the horizontal view is as wide as the image, not as tall") {
 
 TEST_CASE("depth may be 320x240 (spec section 10)") {
     json j = valid();
-    j["camera"]["depth"] = {{"width", 320}, {"height", 240}, {"fx", 168.6048},
-                            {"fy", 168.6048}, {"cx", 160.0}, {"cy", 120.0}};
+    j["camera"]["depth"] = {{"width", 320}, {"height", 240}, {"fx", 277.1281},
+                            {"fy", 277.1281}, {"cx", 160.0}, {"cy", 120.0}};
     CHECK(error_of(j) == "");
 }
 
 TEST_CASE("depth intrinsics may be rounded when copied by hand") {
     json j = valid();
-    j["camera"]["depth"]["fx"] = 84.30;
+    j["camera"]["depth"]["fx"] = 138.56;  // rgb fx / 4 = 138.5641
     CHECK(error_of(j) == "");
 }
 

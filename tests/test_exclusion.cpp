@@ -383,13 +383,14 @@ TEST_CASE("exclusion: after moving and turning 90 degrees the same place in the 
     check_excluded_within_2m(config, result, after, north, east);
 }
 
-// 2.5 m 高時，所有搜尋位置都在正下方 2 m 內
+// 4 m 高時看得到前後 ±4·tan 23.41° = ±1.73 m、左右 ±4·tan 30° = ±2.31 m，搜尋位置（Z＋外圈 ±1.25 m 都看得到）
+// 只在前後 ±0.5 m、左右 ±1.25 m 內。平地上第一次推薦在正下方，所有位置都在它的 2 m 內（最遠 1.35 m）
 TEST_CASE("exclusion: when every place is excluded the reason is excluded, counted in counts") {
     const Config config = load_config(kConfigPath);
     Flight flight(config);
-    flight.look({}, hover(2.5), 1000);
+    flight.look({}, hover(4.0), 1000);
     REQUIRE(flight.suggest().ok);
-    flight.look({}, hover(2.5), 2000);
+    flight.look({}, hover(4.0), 2000);
     const DropSuggestion result = flight.suggest(true);
     CHECK_FALSE(result.ok);
     CHECK_FALSE(result.point.has_value());

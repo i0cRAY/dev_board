@@ -258,54 +258,71 @@ TEST_CASE("drop check: height above flat ground") {
 }
 
 // Z＋外圈的四個角 (±1.25, ±1.25) m 投影到深度影像，有任何一個在畫面外就是 too_low（§7）。
-// vfov/2 ≈ 35.4°：水平時約 1.76 m 以上前後兩個角才在畫面裡；pitch 4° 時約 2.05 m；
-// 相機往前 0.3 m 時後面的角離相機 1.55 m，約 2.18 m
+// hfov 60°、vfov/2 = atan(60 / 138.5641) ≈ 23.41°，前後的角先出畫面：
+// - 水平：1.25 / tan 23.41° ≈ 2.89 m 以上才看得到
+// - pitch 4°：一邊只剩 19.41°，1.25 / tan 19.41° ≈ 3.55 m；pitch 5°（不算 tilted 的最大值）：≈ 3.75 m，
+//   就是 §11 投放高度下限的公式 (Zw/2 + r) / tan(vfov/2 − 5°)
+// - 相機往前 0.3 m：後面的角離相機 1.55 m，水平時 ≈ 3.58 m
 TEST_CASE("drop check: too low to see all of Z and its ring") {
     const Config config = load_config(kConfigPath);
     Pose pose;
-    SUBCASE("pitch 4 degrees at 1.5 m is too_low") {
-        pose = hover(1.5);
+    SUBCASE("level: 2.8 m is too_low, 3.0 m passes") {
+        CHECK(verdict(config, {}, hover(2.8)) == "too_low");
+        CHECK(verdict(config, {}, hover(3.0)) == "ok");
+    }
+    SUBCASE("pitch 4 degrees at 3.4 m is too_low") {
+        pose = hover(3.4);
         pose.pitch = 4.0 * kDegree;
         CHECK(verdict(config, {}, pose) == "too_low");
     }
-    SUBCASE("pitch 4 degrees at 2.5 m passes") {
-        pose = hover(2.5);
+    SUBCASE("pitch 4 degrees at 3.7 m passes") {
+        pose = hover(3.7);
         pose.pitch = 4.0 * kDegree;
         CHECK(verdict(config, {}, pose) == "ok");
     }
-    SUBCASE("1.9 m passes level and is too_low at pitch 4 degrees") {
-        pose = hover(1.9);
+    SUBCASE("pitch 5 degrees: 3.7 m is too_low, 3.8 m passes (spec section 11 lower limit 3.75 m)") {
+        pose = hover(3.7);
+        pose.pitch = 5.0 * kDegree;
+        CHECK(verdict(config, {}, pose) == "too_low");
+        pose = hover(3.8);
+        pose.pitch = 5.0 * kDegree;
+        CHECK(verdict(config, {}, pose) == "ok");
+    }
+    SUBCASE("3.2 m passes level and is too_low at pitch 4 degrees") {
+        pose = hover(3.2);
         CHECK(verdict(config, {}, pose) == "ok");
         pose.pitch = 4.0 * kDegree;
         CHECK(verdict(config, {}, pose) == "too_low");
     }
-    SUBCASE("1.9 m is too_low at pitch -4 degrees") {
-        pose = hover(1.9);
+    SUBCASE("3.2 m is too_low at pitch -4 degrees") {
+        pose = hover(3.2);
         pose.pitch = -4.0 * kDegree;
         CHECK(verdict(config, {}, pose) == "too_low");
     }
-    SUBCASE("2 m passes with the camera at the centre and is too_low with it 0.3 m forward") {
-        pose = hover(2.0);
+    SUBCASE("3.2 m passes with the camera at the centre and is too_low with it 0.3 m forward") {
+        pose = hover(3.2);
         CHECK(verdict(config, {}, pose) == "ok");
         Config forward = config;
         forward.camera.t_cam = {0.3, 0.0, 0.0};
         CHECK(verdict(forward, {}, pose) == "too_low");
     }
-    // 相機往前 0.3 m，後面的角離相機 1.55 m。抬頭（pitch > 0）時相機往前看，後面的角更偏
-    SUBCASE("camera 0.3 m forward at 2.3 m: pitch -4 degrees passes, pitch 4 degrees is too_low") {
+    // 相機往前 0.3 m，後面的角離相機 1.55 m。抬頭（pitch > 0）時相機往前看，後面的角更偏：
+    // pitch 4° 要 1.55 / tan 19.41° ≈ 4.4 m；pitch −4° 只要約 3.0 m
+    SUBCASE("camera 0.3 m forward at 4.2 m: pitch -4 degrees passes, pitch 4 degrees is too_low") {
         Config forward = config;
         forward.camera.t_cam = {0.3, 0.0, 0.0};
-        pose = hover(2.3);
+        pose = hover(4.2);
         pose.pitch = -4.0 * kDegree;
         CHECK(verdict(forward, {}, pose) == "ok");
         pose.pitch = 4.0 * kDegree;
         CHECK(verdict(forward, {}, pose) == "too_low");
     }
-    // 相機往右 0.6 m，左邊的角離相機 1.85 m（hfov/2 ≈ 43.5°）。右邊往下（roll > 0）時機腹朝左，相機往左看
-    SUBCASE("camera 0.6 m right at 2.1 m: roll 4 degrees passes, roll -4 degrees is too_low") {
+    // 相機往右 0.6 m，左邊的角離相機 1.85 m（hfov/2 = 30°）。右邊往下（roll > 0）時機腹朝左，相機往左看：
+    // roll −4° 要 1.85 / tan 26° ≈ 3.75 m；roll 4° 時左右不卡，前後的角約 2.98 m
+    SUBCASE("camera 0.6 m right at 3.4 m: roll 4 degrees passes, roll -4 degrees is too_low") {
         Config right = config;
         right.camera.t_cam = {0.0, 0.6, 0.0};
-        pose = hover(2.1);
+        pose = hover(3.4);
         pose.roll = 4.0 * kDegree;
         CHECK(verdict(right, {}, pose) == "ok");
         pose.roll = -4.0 * kDegree;
@@ -531,7 +548,7 @@ TEST_CASE("drop check: a person lying down") {
     }
     SUBCASE("in Z is slope or rough") {
         scene.blocks.push_back({{-0.225, 0.225, -0.85, 0.85}, 0.25});
-        CHECK(one_of(verdict(config, scene, hover(3.0)), {"slope", "rough"}));
+        CHECK(one_of(verdict(config, scene, hover(4.0)), {"slope", "rough"}));
     }
 }
 
@@ -881,75 +898,80 @@ TEST_CASE("drop check: flight state reasons are merged with the same rule") {
     SUBCASE("tilted beats moving") { wins(tilted, moving, CheckReason::tilted, CheckReason::moving); }
 }
 
-// 3 m 高時每格 7 × 7 個像素。2×2 格每格 30 個改成 0：剩 19 個有效點，但無效比例 61%
+// 4.9 m 高時一格 0.25 m 是 0.25 × 138.5641 / 4.9 ≈ 7.07 個像素，Z＋外圈的每格都是 7 × 7 個像素。
+// 2×2 格每格 30 個改成 0：剩 19 個有效點，但無效比例 61%
 TEST_CASE("drop check: cells with more than half of their pixels invalid are UNKNOWN") {
     const Config config = load_config(kConfigPath);
-    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(3.0));
+    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(4.9));
     for (const auto& [ix, iy] : {std::pair{0, 0}, {0, 1}, {1, 0}, {1, 1}}) {
-        const std::vector<std::size_t> pixels = pixels_in(config, 3.0, ix, iy);
+        const std::vector<std::size_t> pixels = pixels_in(config, 4.9, ix, iy);
         REQUIRE(pixels.size() == 49);
         for (std::size_t i = 0; i < 30; ++i) {
             depth[pixels[i]] = 0;
         }
     }
-    CHECK(verdict(config, hover(3.0), depth) == "hole");
+    CHECK(verdict(config, hover(4.9), depth) == "hole");
 }
 
-// 10.5 m 高時每格 2 × 2 個像素。2×2 格每格改 2 個成 0：剩 2 個有效點，無效比例剛好 50%。
-// 高度只是為了每格的像素少，投放高度上限放寬到 11 m，才不會先判 too_high
+// 16.5 m 高時一格是 0.25 × 138.5641 / 16.5 ≈ 2.10 個像素，正中央的格子每格 2 × 2 個像素。
+// 2×2 格每格改 2 個成 0：剩 2 個有效點，無效比例剛好 50%。
+// 高度只是為了每格的像素少，投放高度上限放寬到 17 m，才不會先判 too_high
 TEST_CASE("drop check: cells with fewer than 3 valid points are UNKNOWN") {
     Config config = load_config(kConfigPath);
-    config.drop_check.drop_max_height_m = 11.0;
-    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(10.5));
+    config.drop_check.drop_max_height_m = 17.0;
+    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(16.5));
     for (const auto& [ix, iy] : {std::pair{0, 0}, {0, 1}, {1, 0}, {1, 1}}) {
-        const std::vector<std::size_t> pixels = pixels_in(config, 10.5, ix, iy);
+        const std::vector<std::size_t> pixels = pixels_in(config, 16.5, ix, iy);
         REQUIRE(pixels.size() == 4);
         depth[pixels[0]] = 0;
         depth[pixels[1]] = 0;
     }
-    CHECK(verdict(config, hover(10.5), depth) == "hole");
+    CHECK(verdict(config, hover(16.5), depth) == "hole");
 }
 
-// 正中央 2×2 格每格 49 個點，第 20 百分位是由低到高第 ceil(0.2 × 49) = 10 個。把 k 個點的深度加 1 m
+// 4.9 m 高時正中央 2×2 格每格 49 個點，第 20 百分位是由低到高第 ceil(0.2 × 49) = 10 個。把 k 個點的深度加 1 m
 // （只挑加深後仍落在同一格的像素）：10 個時 h20 是低的點，四格都是 LOW；9 個時不是 LOW，
 // 但那些點讓 Z 的粗糙度超過 R
 TEST_CASE("drop check: LOW looks at the 20th percentile of a cell's heights") {
     const Config config = load_config(kConfigPath);
     const auto with_deep_points = [&](std::size_t count) {
-        std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(3.0));
+        std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(4.9));
         for (const auto& [ix, iy] : {std::pair{-1, -1}, {-1, 0}, {0, -1}, {0, 0}}) {
-            REQUIRE(pixels_in(config, 3.0, ix, iy).size() == 49);
-            const std::vector<std::size_t> pixels = pixels_in(config, 3.0, ix, iy, 4.0 / 3.0);
+            REQUIRE(pixels_in(config, 4.9, ix, iy).size() == 49);
+            const std::vector<std::size_t> pixels = pixels_in(config, 4.9, ix, iy, 5.9 / 4.9);
             REQUIRE(pixels.size() >= count);
             for (std::size_t i = 0; i < count; ++i) {
-                depth[pixels[i]] = 4000;
+                depth[pixels[i]] = 5900;
             }
         }
         return depth;
     };
-    CHECK(verdict(config, hover(3.0), with_deep_points(10)) == "hole");
-    CHECK(verdict(config, hover(3.0), with_deep_points(9)) == "rough");
+    CHECK(verdict(config, hover(4.9), with_deep_points(10)) == "hole");
+    CHECK(verdict(config, hover(4.9), with_deep_points(9)) == "rough");
 }
 
 // Z 的 4×4 格裡 9 格（棋盤格 8 格加 1 格，沒有 2×2）各有 15 個點深 0.6 m：平均低 0.18 m，一開始是內點；
 // 第 20 百分位是低的點，排除後內點剩 7 格，少於一半
+// 4.9 m 高，每格 49 個點（見上面）。坑的格子平均低 0.18 m，agl 會超過 5 m，
+// 投放高度上限放寬到 6 m，才不會先判 too_high
 TEST_CASE("drop check: too few cells left after removing pit cells is a hole") {
-    const Config config = load_config(kConfigPath);
-    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(3.0));
+    Config config = load_config(kConfigPath);
+    config.drop_check.drop_max_height_m = 6.0;
+    std::vector<std::uint16_t> depth = synthetic::synthesize_depth({}, config.camera, hover(4.9));
     for (int ix = -2; ix < 2; ++ix) {
         for (int iy = -2; iy < 2; ++iy) {
             if ((ix + iy) % 2 != 0 && !(ix == -2 && iy == -1)) {
                 continue;
             }
-            REQUIRE(pixels_in(config, 3.0, ix, iy).size() == 49);
-            const std::vector<std::size_t> pixels = pixels_in(config, 3.0, ix, iy, 3.6 / 3.0);
+            REQUIRE(pixels_in(config, 4.9, ix, iy).size() == 49);
+            const std::vector<std::size_t> pixels = pixels_in(config, 4.9, ix, iy, 5.5 / 4.9);
             REQUIRE(pixels.size() >= 15);
             for (std::size_t i = 0; i < 15; ++i) {
-                depth[pixels[i]] = 3600;
+                depth[pixels[i]] = 5500;
             }
         }
     }
-    CHECK(verdict(config, hover(3.0), depth) == "hole");
+    CHECK(verdict(config, hover(4.9), depth) == "hole");
 }
 
 // Z 是 x 在 −0.5～0.5 m 的 4 排
@@ -966,13 +988,13 @@ TEST_CASE("drop check: at least half of Z must have depth") {
     }
 }
 
-// Z 前半在 0.5 m 高的台上：8 格 h = −2.5、8 格 h = −3。h_med 取中間兩格的平均，所有格子都是內點，
-// 擬合出很斜的面（§6.2「台階會被算成坡度」）
+// Z 前半在 0.5 m 高的台上：8 格 h = −3.5、8 格 h = −4。h_med 取中間兩格的平均，所有格子都是內點，
+// 擬合出很斜的面（§6.2「台階會被算成坡度」）。離地 4 m（§14）：agl 是 3.75 m，四個角看得到（> 2.89 m）
 TEST_CASE("drop check: a 0.5 m step across the middle of Z is slope") {
     const Config config = load_config(kConfigPath);
     Scene scene;
     scene.blocks.push_back({{0.0, 10.0, -10.0, 10.0}, 0.5});
-    CHECK(verdict(config, scene, hover(3.0)) == "slope");
+    CHECK(verdict(config, scene, hover(4.0)) == "slope");
 }
 
 // 畫面右邊有 5 m 深的坑（在細格範圍外）。無效像素要打到中位數高度（平地），不是最低的點

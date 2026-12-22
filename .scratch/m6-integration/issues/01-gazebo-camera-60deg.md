@@ -1,6 +1,7 @@
 # 01: 相機參數改成 Gazebo 組的值（hfov 60°、near 0.2 m）
 
 Status: ready-for-agent
+Closed: 2026-12-22
 Category: enhancement
 
 **為什麼：** `config/dev_board.json` 的相機是暫定的 hfov 87°、near 0.1 m（G4）。Gazebo 組的 `x500_rescue` 實際是 hfov 60°、near 0.2 m（2026-12-20 用 `docs/demo/gazebo/` 拍照時確認，那次另外用 `docs/demo/gazebo/dev_board.json`）。M6 接 Gazebo 前，主設定檔要改成真的值，不然像素和公尺的換算會錯。
@@ -81,3 +82,6 @@ Category: enhancement
 - `docs/demo/` 重新產生，結果有變：2-pit、6、7 改成往左（前後只剩約 ±2 m）；4-building 找不到（屋頂只拍到約 2.4 m 寬，放不下 2.5 m）；5-slope 回報 `terrain`。投影片第 4、5 頁的圖要換。
 - `pc-debug`、`pc-release`、`h1v1`＋qemu 都是 337 個全過，沒有警告。
 
+### 2026-12-22：關閉
+
+Merged in https://github.com/i0cRAY/dev_board/pull/24.

@@ -57,5 +57,15 @@ target_link_libraries(replay PRIVATE dev_board_link dev_board_core synthetic_dep
 add_executable(fake_server src/fake_server/main.cpp)
 target_link_libraries(fake_server PRIVATE dev_board_link dev_board_core)
 
+# 橋接程式：Gazebo 的深度 topic → 降採樣 → TCP（§4）。要有 Gazebo Jetty 的 gz-transport，所以預設不編
+option(DEV_BOARD_BRIDGE "Build the Gazebo depth bridge (needs gz-transport and gz-msgs from Gazebo Jetty)" OFF)
+if(DEV_BOARD_BRIDGE)
+  find_package(gz-transport REQUIRED)
+  find_package(gz-msgs REQUIRED)
+  add_executable(bridge src/bridge/main.cpp)
+  target_link_libraries(bridge PRIVATE dev_board_link dev_board_core depth_downsample
+    gz-transport::gz-transport gz-msgs::gz-msgs)
+endif()
+
 enable_testing()
 add_subdirectory(tests)

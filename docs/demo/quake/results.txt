@@ -1,0 +1,59 @@
+# Gazebo 組標的 19 個投放點，離地 4.5 m 按「確認」
+OK   D14 (-43.0,45.0) 起伏0.00 預期ok true null 
+OK   D5 (-33.0,75.0) 起伏0.01 預期ok true null 
+OK   D3 (-61.0,87.0) 起伏0.00 預期ok true null 
+OK   D10 (-98.5,66.5) 起伏0.00 預期ok true null 
+OK   D2 (-99.0,55.0) 起伏0.00 預期ok true null 
+OK   D1 (-131.5,65.5) 起伏0.00 預期ok true null 
+OK   D7 (-163.0,88.5) 起伏0.00 預期ok true null 
+OK   D18 (-215.0,149.0) 起伏0.00 預期ok true null 
+OK   D13 (-187.5,205.5) 起伏0.02 預期ok true null 
+OK   D8 (-175.0,227.0) 起伏0.00 預期ok true null 
+OK   D11 (-146.0,220.0) 起伏0.00 預期ok true null 
+OK   D9 (-111.0,195.0) 起伏0.02 預期ok true null 
+OK   D15 (-80.5,156.5) 起伏0.00 預期ok true null 
+OK   D12 (-33.0,119.5) 起伏0.02 預期ok true null 
+OK   D19 (-6.5,93.5) 起伏0.00 預期ok true null 
+OK   D17 (7.0,97.0) 起伏0.01 預期ok true null 
+OK   D4 (27.0,117.0) 起伏0.02 預期ok true null 
+OK   D16 (-19.0,217.0) 起伏0.00 預期ok true null 
+OK   D6 (-137.0,3.0) 起伏0.00 預期ok true null 
+
+# 隨機 24 個地點，離地 4.5 m 按「確認」
+OK   平地1 (-3.5,-2.2) 起伏0.00 預期ok true null 
+OK   平地2 (-197.8,-71.4) 起伏0.00 預期ok true null 
+OK   平地3 (-217.6,85.1) 起伏0.00 預期ok true null 
+OK   平地4 (47.4,36.3) 起伏0.00 預期ok true null 
+OK   平地5 (-216.6,-12.4) 起伏0.00 預期ok true null 
+OK   平地6 (-157.4,-9.6) 起伏0.00 預期ok true null 
+OK   平地7 (62.8,182.3) 起伏0.01 預期ok true null 
+OK   平地8 (-215.0,-6.0) 起伏0.00 預期ok true null 
+OK   平地9 (-77.6,157.4) 起伏0.00 預期ok true null 
+OK   平地10 (-83.0,-71.0) 起伏0.00 預期ok true null 
+OK   平地11 (52.6,-78.3) 起伏0.02 預期ok true null 
+OK   平地12 (-216.9,-10.0) 起伏0.00 預期ok true null 
+OK   不平1 (-25.0,-25.7) 起伏1.40 預期bad false hole {hole:10}
+OK   不平2 (-214.5,-64.0) 起伏0.73 預期bad false hole {hole:10}
+OK   不平3 (-222.4,-37.8) 起伏0.86 預期bad false hole {hole:10}
+OK   不平4 (-210.2,-74.3) 起伏0.75 預期bad false hole {hole:10}
+OK   不平5 (60.3,177.9) 起伏0.91 預期bad false hole {hole:10}
+OK   不平6 (7.9,89.6) 起伏1.10 預期bad false hole {hole:10}
+OK   不平7 (-205.2,207.4) 起伏0.90 預期bad false hole {hole:10}
+OK   不平8 (-224.1,-36.3) 起伏0.88 預期bad false hole {hole:10}
+OK   不平9 (56.5,208.2) 起伏0.91 預期bad false hole {hole:10}
+OK   不平10 (-33.1,177.6) 起伏0.66 預期bad false slope {slope:10}
+OK   不平11 (-212.7,-69.4) 起伏1.22 預期bad false hole {hole:10}
+OK   不平12 (-1.2,197.9) 起伏1.09 預期bad false slope {slope:10}
+
+# 從不平處上方 7.5 m 按「推薦」，移到推薦點、離地 4.5 m 再按「確認」
+不平13 (-201.4,50.7) | suggest -201.16 48.90 地面0.02 | check true null 
+不平14 (-198.8,52.4) | suggest -198.05 51.40 地面0.00 | check true null 
+不平15 (-192.3,30.7) | suggest false too_high {too_high:374,invalid_depth:0,terrain:56,excluded:0}
+不平16 (-12.8,129.1) | suggest -13.81 129.12 地面0.00 | check true null 
+不平17 (-50.4,117.6) | suggest -51.90 117.58 地面0.00 | check true null 
+不平18 (-47.0,179.4) | suggest -45.73 178.95 地面0.00 | check true null 
+不平19 (-216.4,-68.2) | suggest -217.43 -68.17 地面0.02 | check true null 
+不平20 (-224.3,-37.7) | suggest -225.09 -37.66 地面0.00 | check true null 
+不平21 (-189.9,29.6) | suggest -190.20 28.87 地面0.01 | check true null 
+不平22 (-118.1,-78.8) | suggest -118.07 -77.81 地面0.02 | check true null 
+

@@ -1,6 +1,7 @@
 # 02: 最小版橋接程式（Gazebo 深度 → TCP）
 
 Status: ready-for-human
+Closed: 2026-12-23
 Category: enhancement
 
 **為什麼：** 橋接程式由別的組員負責（2026-12-10），但 Gazebo 組的 repo（`rescue-drone-sim`，2026-12-22 版）裡還沒有，深度接不到開發板程式。使用者 2026-12-23 決定先寫一個最小版，不用等對方。
@@ -16,8 +17,8 @@ Category: enhancement
 - [x] TCP server 照 §4：只服務最新的連線、只留最新一幀、`TCP_NODELAY`（跟回放程式共用 `src/program/frame_server.h`）
 - [x] 平常的 preset 不需要 Gazebo 也能編（`DEV_BOARD_BRIDGE` 預設關）
 - [x] 用九宮格場景實跑：`agl` 正確、推薦和確認有結果、暫停 Gazebo 後自動恢復
-- [ ] 接真的 PX4 SITL（M6，manual-tests 3.x）
-- [ ] 人審過（F-2）
+- [ ] 接真的 PX4 SITL（留到 M6 聯調，manual-tests 3.x，不擋這張）
+- [x] 人審過（F-2）
 
 ## Comments
 
@@ -33,3 +34,7 @@ Category: enhancement
 - 暫停 Gazebo：heartbeat 變 `no_depth`，3 秒後開發板重連；繼續後自動恢復 `ok`，只剩一條連線（manual-tests 3.14）
 - 沒驗到的：無人機移動和傾斜、真的 PX4 時間戳（P1）、雜訊、`ogre` 算圖引擎（這次是 `ogre2`，Gazebo 組的指令用 `ogre`）、H1V1 經過區網
 - socket 的部分沒有單元測試（E-4 測試不連網），降採樣和 TCP 編碼是既有測試涵蓋的函式
+
+### 2026-12-23：關閉
+
+Merged in https://github.com/i0cRAY/dev_board/pull/25. 使用者審過 `to_depth_frame` 和 `frame_server.h`。接真的 PX4 SITL 還沒做，留到 M6 聯調。

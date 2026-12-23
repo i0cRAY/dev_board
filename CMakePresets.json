@@ -22,6 +22,11 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "bridge",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "DEV_BOARD_BRIDGE": "ON" }
+    },
+    {
       "name": "h1v1",
       "inherits": "base",
       "toolchainFile": "${sourceDir}/cmake/h1v1.cmake",
@@ -31,6 +36,7 @@
   "buildPresets": [
     { "name": "pc-debug", "configurePreset": "pc-debug" },
     { "name": "pc-release", "configurePreset": "pc-release" },
+    { "name": "bridge", "configurePreset": "bridge", "targets": ["bridge"] },
     { "name": "h1v1", "configurePreset": "h1v1" }
   ],
   "testPresets": [

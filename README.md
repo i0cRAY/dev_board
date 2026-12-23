@@ -56,6 +56,26 @@ build/pc-debug/replay config/dev_board.json --play rec.bin
 
 開 PR 和推到 main 時，GitHub Actions 會跑 `pc-debug` 和 `pc-release`（[ci.yml](.github/workflows/ci.yml)）。`h1v1` 的工具鏈不能公開，要在本機跑。
 
+## 橋接程式（接 Gazebo，PC）
+
+最小版：訂閱 Gazebo 的 `/depth_camera`，降採樣後用 TCP 送給開發板程式，代替回放程式的深度。只送深度，姿態和位置要由 PX4 用 MAVLink 送到 `network.mavlink_port`（spec §4），沒有的話會回 `no_px4`。
+
+需要 Gazebo Jetty 的 gz-transport，所以平常的 preset 不編。沒裝 Gazebo 時用 Docker（先照 [docs/demo/gazebo](docs/demo/gazebo/README.md) 建 `rescue-gz`）：
+
+```bash
+docker build -t rescue-gz-bridge src/bridge
+```
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" rescue-gz-bridge bash -c 'cmake --preset bridge && cmake --build --preset bridge'
+```
+
+在跑 Gazebo 的那台（同一個容器或系統）執行。第二個參數可以換 topic；每 5 秒印一次收到幾幀：
+
+```bash
+build/bridge/bridge config/dev_board.json
+```
+
 ## 交叉編譯（H1V1）
 
 2026-11-24 用課程的工具鏈（GCC 10.4、glibc 2.35）編譯、在 qemu 跑過測試，還沒在板子上驗證。
@@ -93,7 +113,8 @@ qemu-aarch64-static -L ~/toolchains/aarch64-ca73-linux-gnueabihf-10.4.0/aarch64-
 | `src/synthetic/` | 合成深度：不用 Gazebo 產生深度幀，測試和回放程式用 |
 | `src/dev_board/` | 開發板主程式：socket 和 poll 迴圈 |
 | `src/replay/` | 回放程式：PC 上代替橋接程式，當 TCP server 送合成深度 |
+| `src/bridge/` | 橋接程式：PC 上把 Gazebo 的深度降採樣後用 TCP 送給開發板 |
 | `src/fake_server/` | 假 server：PC 上收開發板的訊息，印出並寫檔 |
-| `src/program/` | 各支程式共用的小工具（停止訊號） |
+| `src/program/` | 各支程式共用的小工具（停止訊號、UDP socket、深度的 TCP server、session_id） |
 | `tests/` | 單元測試 |
 | `third_party/` | 第三方函式庫原始碼 |

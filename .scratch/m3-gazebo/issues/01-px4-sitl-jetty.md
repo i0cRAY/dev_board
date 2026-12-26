@@ -1,6 +1,7 @@
 # 01: 在這台電腦接上真的 PX4 SITL（自己編譯 PX4＋Gazebo Jetty）
 
 Status: ready-for-agent
+Closed: 2026-12-26
 Category: enhancement
 
 **為什麼：** M6 02 的橋接程式只接過 Gazebo，姿態是臨時腳本送的。時間零點（P1）、地標座標誤差、移動中確認（manual-tests 3.x）都要有真的 PX4 才能測，所以 M3 先把這段接通。
@@ -103,3 +104,7 @@ Category: enhancement
 - 補測：在終端機按 Ctrl-C 0.1 秒結束，沒有留下容器或程序。
 - 自己審 diff 時修了 `sim/fly.py`：MAVLink 斷掉時會拿最後一筆舊位置判斷，可能誤報到了；改成 3 秒收不到就報錯（實際停掉 14580 那個 instance 測過）。
 - 還沒驗：`sim/start.sh` 送到別台機器（H1V1）。PX4 啟動時印 `MAVLink only on localhost`，可能要多設定，M5 上板時看。
+
+### 2026-12-26：關閉
+
+Merged in https://github.com/i0cRAY/dev_board/pull/26.

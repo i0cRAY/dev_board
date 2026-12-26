@@ -123,11 +123,11 @@
 | 2.20 | `--scene check-7ok-3hole`：7 合格＋3 `hole`，按「確認」 | `ok=false`、`hole` |
 | 2.21 | `--scene check-4ok-3hole-3slope`：4 合格＋3 `hole`＋3 `slope`，按「確認」 | `ok=false`、`hole`（平手） |
 
-## 接 Gazebo（M6 做，原本是 M3；Gazebo 組的電腦）
+## M3 橋接＋Gazebo（接真的 PX4 SITL）
 
-2026-12-14 決定 M3 不做，這一節併進 M6，編號沿用 3.x。
+2026-12-14 曾經併進 M6，2026-12-25 恢復 M3，編號不變。
 
-**準備**：Gazebo＋PX4 SITL 跑起來；組員的橋接程式連到開發板程式；開發板程式在自己的電腦或 Gazebo 那台都可以。每個場景都錄下深度和姿態。
+**準備**：Gazebo＋PX4 SITL 跑起來；橋接程式（`src/bridge` 最小版，或組員的）連到開發板程式；開發板程式在自己的電腦或 Gazebo 那台都可以。每個場景都錄下深度和姿態。
 
 ### 先查證（結果記到 discussion.md 對應的編號）
 

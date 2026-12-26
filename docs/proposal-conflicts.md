@@ -86,9 +86,9 @@
 
 - **提案**：Docker image `px4io/px4-sitl-gazebo`。
 - **Gazebo 組的 repo**（rescue-drone-sim）：原生編譯的 PX4 main＋Gazebo Jetty，模型 `x500_rescue`（深度相機 hfov 60°）。
-- **影響**：M6 要驗 G1、P1、G7（z-depth、時間零點、雜訊），結果跟版本有關。這是 server 組和 Gazebo 組之間要先統一的事，開發板只需要知道最後用哪一套。
+- **影響**：M3 要驗 G1、P1、G7（z-depth、時間零點、雜訊），結果跟版本有關。這是 server 組和 Gazebo 組之間要先統一的事，開發板只需要知道最後用哪一套。
 - **待辦**：
-  - [ ]  確認 M6 用哪一套環境（server 組和 Gazebo 組統一後告訴開發板）
+  - [ ]  確認 M3 用哪一套環境（server 組和 Gazebo 組統一後告訴開發板）
 
 ## 一致、不用改的
 

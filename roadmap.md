@@ -97,7 +97,7 @@ M3 不用等板子，M5 不用等 M3（先用回放程式打通）。
 不用等板子，開發板程式在 PC 上跑。步驟和通過標準在 [docs/manual-tests.md](docs/manual-tests.md) 的 3.x。
 
 - [X]  最小版橋接程式：訂閱深度 topic → 降採樣 → TCP（§4），`src/bridge`（2026-12-23，`.scratch/m6-integration/issues/02-minimal-bridge.md`；那次沒有接 PX4）
-- [ ]  接真的 PX4 SITL：姿態和位置用 MAVLink 送給開發板
+- [X]  接真的 PX4 SITL：姿態和位置用 MAVLink 送給開發板（M3 01，2026-12-26：九宮格和育樂街 D14）
 - [ ]  實跑查證（目前只查過原始碼）：z-depth（G1）、時間零點（P1）、固定雜訊有沒有作用在深度上（G7）
 - [ ]  確認相機方向（G3）、相機和投放機構位置（G2a～G2c）、內參和 hfov（G4）
 - [ ]  錄下各場景的深度和姿態，之後在自己的電腦回放
